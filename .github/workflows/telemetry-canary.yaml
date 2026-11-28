@@ -2,7 +2,7 @@ name: Telemetry canary
 # From a hosted runner (every 5 minutes once scheduled), outside the project's own machines: sends one canary event to the receiver, then
 # reads the counters back and fails when the board would read UNKNOWN (plan telemetry-gaps 0.6, scenario "the receiver
 # stops counting"). The first run after a gap can fail once, until its canary is counted; a second failure in a row is
-# a real stop. Secret BOARD_READ_TOKEN lives in the `canary` environment (no reviewer, main only), so a scheduled run waits for nobody.
+# a real stop. Secrets BOARD_READ_TOKEN and INTERNAL_KEY (the canary then counts as internal, decision 0295) live in the `canary` environment (no reviewer, main only), so a scheduled run waits for nobody.
 # Dispatch-only until the source's endpoint.json on develop names the receiver Worker (plan telemetry-gaps 0.6): the
 # schedule that follows is
 #   schedule:
@@ -23,6 +23,7 @@ jobs:
     environment: canary
     env:
       BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
+      TERMENBOX_INTERNAL_KEY: ${{ secrets.INTERNAL_KEY }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
         with:
