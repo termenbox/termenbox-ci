@@ -85,6 +85,8 @@ jobs:
         run: |
           set +e
           sudo apt-get install -y -qq tmux >/dev/null 2>&1
+          # The server's browser never starts without its sandbox; the runner's AppArmor blocks user namespaces by default.
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           echo "runner: $(nproc) cores, $(free -m | awk '/Mem:/{print $2}') MB, load $(cut -d' ' -f1-3 /proc/loadavg), $(google-chrome --version 2>/dev/null)"
           : > rows.txt
           rc=0
