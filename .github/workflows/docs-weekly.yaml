@@ -16,6 +16,20 @@ on:
         type: choice
         options: [beta, stable]
         default: beta
+      binary:
+        description: Server binary for add-server. release is the one a reader downloads (the default, and the only honest reading); build compiles the checked-out source, to tell a release bug from a source one
+        type: choice
+        options: [release, build]
+        default: release
+      repeat:
+        description: Extra add-server journeys after the weekly reading (0 to 10), to count how often the bounce appears on this binary
+        type: string
+        default: '0'
+      variant:
+        description: 'Variant of the repeated add-server journeys, to find what the bounce depends on. slow stretches every case delay by 1.6; no-stills takes no screenshot; late-still waits 1.5 s more before it'
+        type: choice
+        options: [normal, slow, no-stills, late-still]
+        default: normal
 
 permissions:
   contents: read
@@ -69,6 +83,7 @@ jobs:
         run: pnpm run e2e:build
 
       - name: Fetch the server binary a reader would run
+        if: inputs.binary != 'build'
         env:
           CHANNEL: ${{ inputs.channel || 'beta' }}
         run: |
@@ -78,6 +93,24 @@ jobs:
           echo "$sum  $RUNNER_TEMP/termenbox-server" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/termenbox-server"
           echo "TERMENBOX_BIN=$RUNNER_TEMP/termenbox-server" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        if: inputs.binary == 'build'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.binary == 'build'
+        with:
+          shared-key: rust-ci
+          save-if: false
+
+      - name: Build the server from the source
+        if: inputs.binary == 'build'
+        run: |
+          cargo build --profile ci -p termenbox-server
+          echo "TERMENBOX_BIN=$GITHUB_WORKSPACE/target/ci/termenbox-server" >> "$GITHUB_ENV"
 
       # The three readings run to the end even when one fails, so the scorecard always gets its row; the job fails afterwards.
       - name: Read the three meters
@@ -130,9 +163,32 @@ jobs:
             GH_TOKEN="$DOCS_TOKEN" gh pr create --base develop --head "$branch" --title "docs(outcomes): the docs scorecard row of $day" --body-file "$RUNNER_TEMP/pr.md"
           fi
 
+      # The meters run under quiet, so a red reading must name itself: the failing chapters and their output tails go to the log.
       - name: Fail when a reading failed
         if: steps.read.outputs.rc != '0'
-        run: exit 1
+        run: |
+          grep -q 'every surface shows' "$RUNNER_TEMP/surfaces.txt" || echo "::error title=surfaces::$(tr '\n' ' ' < "$RUNNER_TEMP/surfaces.txt" | cut -c1-900)"
+          node -e '
+            const l = require("fs").readFileSync(process.env.RUNNER_TEMP + "/journey.txt", "utf8").split("\n").find((x) => x.startsWith("JOURNEY "));
+            if (!l) { console.log("::error title=journey::no JOURNEY line"); process.exit(0); }
+            for (const c of JSON.parse(l.slice(8)).chapters.filter((x) => x.status !== "pass"))
+              for (const r of c.runs) console.log("::error title=journey chapter " + c.chapter + " " + c.case + "::" + r.seconds + "s " + String(r.tail || "").replace(/\s+/g, " ").slice(0, 900));
+          '
+          exit 1
+
+      - name: Repeat add-server to count the bounce
+        if: always() && inputs.repeat != '' && inputs.repeat != '0'
+        env:
+          N: ${{ inputs.repeat }}
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          case "$N" in [1-9]|10) ;; *) echo "repeat must be 1 to 10"; exit 1 ;; esac
+          pace=; case "$VARIANT" in slow) pace=slow ;; no-stills|late-still) export VIDEO_BISECT="$VARIANT" ;; esac
+          pass=0
+          for i in $(seq "$N"); do
+            if node scripts/docs-journey.mjs --chapters 2 --force ${pace:+--pace "$pace"} > "$RUNNER_TEMP/repeat-$i.txt" 2>&1; then pass=$((pass+1)); else echo "run $i failed: $(grep -o '"tail":"[^"]*"' "$RUNNER_TEMP/repeat-$i.txt" | head -1 | cut -c1-300)"; fi
+          done
+          echo "add-server on ${{ inputs.binary }}, variant ${VARIANT:-normal}: $pass of $N passed" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - if: always()
         id: finish
