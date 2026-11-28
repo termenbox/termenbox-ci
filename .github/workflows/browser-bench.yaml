@@ -92,13 +92,14 @@ jobs:
           while [ "$i" -le "$ROUNDS" ]; do
             for v in a b; do
               : > peak.txt
-              ( while :; do ps -eo rss=,comm= | awk '{g=$2; if(g ~ /^chrome/ || g ~ /headless/) g="browser"; else if(g=="termenbox-serve"||g=="termenbox-server") g="server"; else if(g!="tmux:"&&g!="tmux") next; else g="tmux"; s[g]+=$1} END{for(k in s) print k, s[k]}' >> peak.txt; sleep 1; done ) &
+              ( while :; do ps -eo rss=,args= | awk '{g=""; if($0 ~ /headless-shell/) g="serverbrowser"; else if($0 ~ /termenbox-server/) g="server"; else if($0 ~ /(^| )tmux/) g="tmux"; else next; s[g]+=$1} END{for(k in s) print k, s[k]}' >> peak.txt; sleep 1; done ) &
               sampler=$!
               (cd b/packages/client && TERMENBOX_BIN="$PWD/../../../$v/target/release/termenbox-server" node e2e/browser-real.mjs > ../../../one.out 2>> ../../../bench.err) || rc=1
               kill $sampler 2>/dev/null
               pk=$(awk '{if($2>m[$1])m[$1]=$2} END{for(k in m) printf "%s=%dMB ", k, m[k]/1024}' peak.txt)
               nums=$(grep -E '^(server alone|first frame|first frame after|update after input|memory:)' one.out | sed -E 's/ \(includes[^)]*\)//; s/ \(box limit[^)]*\)//' | tr '\n' ';')
               echo "row $i $v ${nums} peak: ${pk}" | tee -a rows.txt
+              grep -q DONE one.out || { echo "--- tail of the run (round $i $v)"; grep -vE 'jpeg' one.out | tail -12 | cut -c1-300; }
             done
             i=$((i + 1))
           done
