@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+    inputs:
+      force-fail:
+        description: Fail on purpose, to see that a failed run reaches the owner
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -22,6 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - name: Fail on purpose
+        if: ${{ inputs.force-fail }}
+        run: echo 'test alert: this failure is on purpose' && exit 1
       - name: Read /v1/health with the alert count
         run: |
           body=$(curl --silent --show-error --fail --max-time 20 --retry 2 --retry-delay 5 'https://control.termenbox.dev/v1/health?alerts=1')
