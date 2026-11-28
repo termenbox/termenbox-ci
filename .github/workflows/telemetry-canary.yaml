@@ -1,11 +1,14 @@
 name: Telemetry canary
-# Every 5 minutes from a hosted runner, outside the project's own machines: sends one canary event to the receiver, then
+# From a hosted runner (every 5 minutes once scheduled), outside the project's own machines: sends one canary event to the receiver, then
 # reads the counters back and fails when the board would read UNKNOWN (plan telemetry-gaps 0.6, scenario "the receiver
 # stops counting"). The first run after a gap can fail once, until its canary is counted; a second failure in a row is
-# a real stop. Repository secret: BOARD_READ_TOKEN.
+# a real stop. Secret BOARD_READ_TOKEN lives in the `canary` environment (no reviewer, main only), so a scheduled run waits for nobody.
+# Dispatch-only until the source's endpoint.json on develop names the receiver Worker (plan telemetry-gaps 0.6): the
+# schedule that follows is
+#   schedule:
+#     - cron: '*/5 * * * *'
+# Added in a one-line change once the telemetry-gaps source PR is on develop, so no failed run is sent before then.
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +20,7 @@ jobs:
     name: Send a canary and read it back
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: canary
     env:
       BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
     steps:
