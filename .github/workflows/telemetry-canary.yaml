@@ -38,6 +38,6 @@ jobs:
         run: |
           [ -n "$BOARD_READ_TOKEN" ] || { echo "UNKNOWN: BOARD_READ_TOKEN is not set"; exit 1; }
           origin=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("packages/telemetry/endpoint.json","utf8")).origin)')
-          export TELEMETRY_COUNTS_URL="$origin/v1/counts"
+          export TELEMETRY_COUNTS_URL="$origin"
           sleep 20
           node scripts/telemetry-board.mjs
