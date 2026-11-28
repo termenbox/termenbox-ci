@@ -101,7 +101,7 @@ jobs:
               pk=$(awk '{if($2>m[$1])m[$1]=$2} END{for(k in m) printf "%s=%dMB ", k, m[k]/1024}' peak.txt)
               nums=$(grep -E '^(server alone|first frame|first frame after|update after input|memory:)' one.out | sed -E 's/ \(includes[^)]*\)//; s/ \(box limit[^)]*\)//' | tr '\n' ';')
               echo "row $i $v ${nums} peak: ${pk}" | tee -a rows.txt
-              grep -q DONE one.out || { echo "--- tail of the run (round $i $v)"; grep -vE 'jpeg' one.out | grep -E 'PAGE TEXT|tree:' | cut -c1-600; tail -14 bench.err | cut -c1-400; }
+              grep -q DONE one.out || { echo "--- tail of the run (round $i $v)"; grep -vE 'jpeg' one.out | grep -E '^(WS|first|notice|PAGE TEXT|tree:)' | cut -c1-300 | head -14; tail -14 bench.err | cut -c1-400; }
             done
             i=$((i + 1))
           done
