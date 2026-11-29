@@ -120,21 +120,26 @@ jobs:
             -backend-config="access_key=$AWS_ACCESS_KEY_ID" \
             -backend-config="secret_key=$AWS_SECRET_ACCESS_KEY" >/dev/null 2>&1 || { echo "terraform init failed"; exit 1; }
           echo "terraform init ok"
-      - name: Create the outcome column when the dataset has none
+      - name: Create the columns that queries name when the dataset has none
         run: |
           # Honeycomb refuses a query or derived column on a field no event has carried yet. Until a real event brings
-          # f.outcome, create it here, and only when it is missing (a column that exists is left alone).
-          code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Honeycomb-Team: $TF_VAR_honeycomb_config_key" \
-            "https://api.honeycomb.io/1/columns/termenbox-telemetry?key_name=f.outcome")
-          if [ "$code" = "200" ]; then echo "column f.outcome exists"
-          elif [ "$code" = "404" ]; then
-            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-Honeycomb-Team: $TF_VAR_honeycomb_config_key" \
-              -H 'Content-Type: application/json' \
-              -d '{"key_name":"f.outcome","type":"string","description":"outcome field of install and add-server events"}' \
-              "https://api.honeycomb.io/1/columns/termenbox-telemetry")
-            [ "$code" = "201" ] || { echo "creating f.outcome failed (status $code)"; exit 1; }
-            echo "column f.outcome created"
-          else echo "reading f.outcome failed (status $code)"; exit 1; fi
+          # one, create it here, and only when it is missing (a column that exists is left alone).
+          ensure() {
+            name=$1; type=$2; desc=$3
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Honeycomb-Team: $TF_VAR_honeycomb_config_key" \
+              "https://api.honeycomb.io/1/columns/termenbox-telemetry?key_name=$name")
+            if [ "$code" = "200" ]; then echo "column $name exists"
+            elif [ "$code" = "404" ]; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-Honeycomb-Team: $TF_VAR_honeycomb_config_key" \
+                -H 'Content-Type: application/json' \
+                -d "{\"key_name\":\"$name\",\"type\":\"$type\",\"description\":\"$desc\"}" \
+                "https://api.honeycomb.io/1/columns/termenbox-telemetry")
+              [ "$code" = "201" ] || { echo "creating $name failed (status $code)"; exit 1; }
+              echo "column $name created"
+            else echo "reading $name failed (status $code)"; exit 1; fi
+          }
+          ensure f.outcome string "outcome field of install and add-server events"
+          ensure f.retried boolean "a step that succeeded after a retry or fallback (install_step)"
       - name: Terraform apply
         working-directory: infra/honeycomb
         run: |
