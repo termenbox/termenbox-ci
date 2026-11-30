@@ -1,0 +1,87 @@
+name: CI report
+
+# Weekly reading of the CI runs: wall-clock to verdict, job families, runner-minutes, failure clusters and review flags.
+# One comment a week on a private issue of the source repo. The comment names job families, times, conclusions and test
+# names only. It never quotes log text.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Days the report covers (1 to 28)'
+        type: string
+        default: '7'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: quiet {0}
+
+concurrency:
+  group: ci-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Weekly CI report
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - id: issues-token
+        name: Token to read the failure issue and post the report
+        uses: termenbox/termenbox-ci/.github/actions/app-token@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"issues":"write"}'
+
+      - name: Read the week and post it
+        env:
+          GH_TOKEN: ${{ steps.issues-token.outputs.token }}
+          DAYS: ${{ inputs.days || '7' }}
+        run: |
+          case "$DAYS" in [1-9]|1[0-9]|2[0-8]) ;; *) echo "days must be 1 to 28"; exit 1 ;; esac
+          since=$(date -u -d "$DAYS days ago" +%F)
+          until=$(date -u -d tomorrow +%F)
+          rc=0
+          node scripts/ci-stats.mjs --since "$since" --until "$until" --limit 1000 --flags --clusters --json "$RUNNER_TEMP/report.json" > "$RUNNER_TEMP/report.txt" || rc=$?
+          cat "$RUNNER_TEMP/report.txt"
+          # exit 1 is a flagged reading; anything else is a script error and must fail the job before a comment is posted
+          if [ "$rc" -gt 1 ]; then echo "ci-stats exited $rc"; exit 1; fi
+          n=$(gh issue list -R termenbox/termenbox-source --label ci-report --state open --json number --jq '.[0].number // empty')
+          [ -n "$n" ] || { echo "no open CI report issue"; exit 1; }
+          {
+            printf 'CI report for %s to %s (%s days)\n\n```\n' "$since" "$until" "$DAYS"
+            cat "$RUNNER_TEMP/report.txt"
+            printf '```\n'
+          } > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$n" -R termenbox/termenbox-source --body-file "$RUNNER_TEMP/comment.md"
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: report-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
