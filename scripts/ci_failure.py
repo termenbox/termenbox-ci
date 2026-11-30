@@ -29,16 +29,18 @@ MAX_NAMES = 20
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 STEP_MARK = re.compile(r"^::termenbox-step-failed:: id=(\S*) exit=(\d+) cmd=(.*)$", re.M)
 
-# Failing test names. cargo: `test a::b ... FAILED`; node:test TAP: `not ok 3 - name`; pnpm/vitest: `FAIL  path > name`.
+# Failing test names. browser script: `=== name: FAILED in N s ===`; cargo: `test a::b ... FAILED`; node:test TAP: `not ok 3 - name`; pnpm/vitest: `FAIL  path > name`.
 CARGO = re.compile(r"^\s*test (\S.*?) \.\.\. FAILED\s*$", re.M)
 NODE = re.compile(r"^\s*not ok \d+ - (.+?)(?:\s+#.*)?\s*$", re.M)
 VITEST = re.compile(r"^(?:\S+ \S+: )?\s*FAIL\s+(\S.*?)\s*$", re.M)
+# The browser scripts: `=== name: FAILED in 23 s ===` after each script that failed (`name@2/9` for a shard of a script).
+SCRIPT = re.compile(r"^=== (\S+): FAILED in \d+ s ===\s*$", re.M)
 
 
 def parse_test_names(text):
     """Failing test names in order of appearance, without duplicates."""
     found = []
-    for m in re.finditer("|".join(f"(?:{r.pattern})" for r in (CARGO, NODE, VITEST)), text, flags=re.M):
+    for m in re.finditer("|".join(f"(?:{r.pattern})" for r in (CARGO, NODE, VITEST, SCRIPT)), text, flags=re.M):
         name = next(g for g in m.groups() if g)
         if name not in found:
             found.append(name)
