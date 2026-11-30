@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 defaults:
   run:
@@ -54,14 +55,17 @@ jobs:
       - name: Read the week and post it
         env:
           GH_TOKEN: ${{ steps.issues-token.outputs.token }}
+          CI_GH_TOKEN: ${{ github.token }}
           DAYS: ${{ inputs.days || '7' }}
         run: |
           case "$DAYS" in [1-9]|1[0-9]|2[0-8]) ;; *) echo "days must be 1 to 28"; exit 1 ;; esac
           since=$(date -u -d "$DAYS days ago" +%F)
           until=$(date -u -d tomorrow +%F)
           rc=0
-          node scripts/ci-stats.mjs --since "$since" --until "$until" --limit 1000 --flags --clusters --json "$RUNNER_TEMP/report.json" > "$RUNNER_TEMP/report.txt" || rc=$?
+          node scripts/ci-stats.mjs --since "$since" --until "$until" --limit 1000 --flags --clusters --json "$RUNNER_TEMP/report.json" > "$RUNNER_TEMP/report.txt" 2> "$RUNNER_TEMP/report.err" || rc=$?
+          head -c 400 "$RUNNER_TEMP/report.err"
           cat "$RUNNER_TEMP/report.txt"
+          [ -s "$RUNNER_TEMP/report.txt" ] || { echo "ci-stats printed nothing"; exit 1; }
           # exit 1 is a flagged reading; anything else is a script error and must fail the job before a comment is posted
           if [ "$rc" -gt 1 ]; then echo "ci-stats exited $rc"; exit 1; fi
           n=$(gh issue list -R termenbox/termenbox-source --label ci-report --state open --json number --jq '.[0].number // empty')
