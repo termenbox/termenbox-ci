@@ -42,7 +42,7 @@ concurrency:
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
-#   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux)
+#   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
 #   static (x86_64, aarch64) -> e2e-static (+ pages, tmux), installer (+ tmux)
 #   ci                                            (single result for branch protection)
 
@@ -631,6 +631,62 @@ jobs:
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
+  # The device browser's host binary (R155), outside the cargo workspace: its own tests and clippy, and the binary the
+  # device-browser e2e drives over its standard streams. The runner's Chrome is the browser.
+  browser-host:
+    name: Device browser host (build and tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: packages/native/browser-host
+          save-if: ${{ github.event.client_payload.event == 'push' }}
+
+      - name: Test and lint the host
+        working-directory: packages/native/browser-host
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build the host binary
+        working-directory: packages/native/browser-host
+        run: cargo build --locked --release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: termenbox-browser-host
+          path: packages/native/browser-host/target/release/termenbox-browser-host
+          if-no-files-found: error
+          retention-days: 3
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: browser-host
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
   # Real Chrome against the real server binary: login and claim over WebRTC, typing, reconnect with screen replay,
   # plus the resource gates (server RSS with 10 sessions, CPU while output streams). Only GitHub is a stand-in.
   #
@@ -638,7 +694,7 @@ jobs:
   # add a number to `shard`.
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [changes, rust-build, pages, tmux]
+    needs: [changes, rust-build, pages, tmux, browser-host]
     if: needs.changes.outputs.smoke != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -694,6 +750,13 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          name: termenbox-browser-host
+          path: bin
+
+      - run: chmod +x bin/termenbox-browser-host
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
           name: client-pages
           path: packages/client
 
@@ -704,6 +767,7 @@ jobs:
         working-directory: packages/client
         env:
           TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+          TERMENBOX_BROWSER_HOST_BIN: ${{ github.workspace }}/bin/termenbox-browser-host
           E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
           # The workspace roll-up invariants fail the run (plan workspace-status-rollup, step 5), not just list.
           STATUS_ROLLUP: strict
@@ -1698,7 +1762,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() }}
-    needs: [changes, security-surface, supply-chain, commit-ids, client, native, rust-lint, rust-build, rust-test, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
