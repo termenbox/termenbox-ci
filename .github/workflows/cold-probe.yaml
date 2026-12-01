@@ -41,6 +41,13 @@ jobs:
           git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
           git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
           git -C src checkout --quiet --detach "origin/$REF" -- 2>/dev/null || git -C src checkout --quiet --detach "$REF" --
+      - name: Give the runner 4 GB of swap if it has less
+        run: |
+          have=$(awk '$1=="SwapTotal:"{print int($2/1024)}' /proc/meminfo)
+          if [ "${have:-0}" -lt 4096 ]; then
+            sudo fallocate -l 4G /probe.swap && sudo chmod 600 /probe.swap && sudo mkswap /probe.swap >/dev/null && sudo swapon /probe.swap || echo "swap not added"
+          fi
+          grep -E 'MemTotal|SwapTotal' /proc/meminfo
       - name: Can this runner run the probe?
         id: can
         run: |
@@ -67,6 +74,7 @@ jobs:
           sh scripts/cold-agent-probe.sh --run 2> "$RUNNER_TEMP/verdict.txt"
           rc=$?
           { echo "### Cold agent probe (probe-only)"; echo '```'; grep -E 'PASS|FAIL|pair ' "$RUNNER_TEMP/verdict.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || tail -n 40 "$RUNNER_TEMP/verdict.txt"
           exit $rc
       - name: Keep the log
         if: always() && steps.can.outputs.ok == 'true'
