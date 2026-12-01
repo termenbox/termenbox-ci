@@ -690,7 +690,7 @@ jobs:
           name: termenbox-server
           path: bin
 
-      - run: chmod +x bin/termenbox-server bin/termenbox-server-ee
+      - run: chmod +x bin/termenbox-server*
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -889,7 +889,7 @@ jobs:
           name: termenbox-server-musl-x86_64
           path: bin
 
-      - run: chmod +x bin/termenbox-server bin/termenbox-server-ee
+      - run: chmod +x bin/termenbox-server*
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1033,12 +1033,14 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
         # The profile CI's browser jobs use: this binary is tested, not shipped (release-build builds the shipped one with
         # fat LTO), and LTO over the server crate was 3.5 of the 5.2 minutes every installer leg waited for.
-        run: cargo build --profile ci -p termenbox-server -p termenbox-server-ee --target ${{ matrix.target }}
+        run: cargo build --profile ci -p termenbox-server $([ -d packages/server-ee ] && echo -p termenbox-server-ee) --target ${{ matrix.target }}
 
       - name: Gate - the binary is fully static
         run: |
          for name in termenbox-server termenbox-server-ee; do
           bin=target/${{ matrix.target }}/ci/$name
+          # Branches from before the edition split have no EE binary.
+          [ -f "$bin" ] || continue
           strip "$bin"
           file "$bin"
           # A static binary has no program interpreter and needs no shared library (ldd words this differently
@@ -1121,7 +1123,7 @@ jobs:
           name: termenbox-server-musl-x86_64
           path: bin
 
-      - run: chmod +x bin/termenbox-server bin/termenbox-server-ee
+      - run: chmod +x bin/termenbox-server*
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
