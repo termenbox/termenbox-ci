@@ -37,9 +37,31 @@ VITEST = re.compile(r"^(?:\S+ \S+: )?\s*FAIL\s+(\S.*?)\s*$", re.M)
 SCRIPT = re.compile(r"^=== (\S+): FAILED in \d+ s ===\s*$", re.M)
 
 
+# Causes that are not a test: a bundler error, an advisory the audit reports, a browser script's own `FAIL:` line. Each is
+# listed as a name with a fixed prefix, so a rule can match it. Long build output before the failing line cannot hide them,
+# because the whole log is read, not the 150 lines kept in the comment.
+BUILD_ERROR = re.compile(r"^error during build:[ \t]*\n[ \t]*(\S.*?)[ \t]*$", re.M)
+ADVISORY = re.compile(r"^[ \t]*(GHSA-[a-z0-9-]+ \([a-z]+\) in \S+)", re.M)
+ASSERTION = re.compile(r"^[ \t]*FAIL: (?:Error: )?(\S.*?)[ \t]*$", re.M)
+LEADING_NOISE = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:\S+ \(\d+:\d+\): )?(?:\S*:\d+:\d+ )?")
+
+
+def cause_names(text):
+    """Build errors, advisories and script assertions as `build error: ...`, `advisory GHSA-...`, `assertion: ...`."""
+    names = []
+    for m in BUILD_ERROR.finditer(text):
+        names.append("build error: " + (LEADING_NOISE.sub("", m.group(1)) or m.group(1)))
+    names += ["advisory " + m.group(1) for m in ADVISORY.finditer(text)]
+    names += ["assertion: " + m.group(1) for m in ASSERTION.finditer(text)]
+    return names
+
+
 def parse_test_names(text):
-    """Failing test names in order of appearance, without duplicates."""
+    """Failing test names in order of appearance, without duplicates: the causes above first, then the tests."""
     found = []
+    for name in cause_names(text):
+        if name not in found:
+            found.append(name)
     for m in re.finditer("|".join(f"(?:{r.pattern})" for r in (CARGO, NODE, VITEST, SCRIPT)), text, flags=re.M):
         name = next(g for g in m.groups() if g)
         if name not in found:
