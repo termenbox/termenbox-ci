@@ -1,0 +1,77 @@
+name: Cold agent probe
+
+# The weekly probe of cold agent disposal (R157 step 3.1).
+# The weekly probe of cold agent disposal: three shadow and three on pairs of a stub fleet on a free GitHub-hosted
+# runner, judged by scripts/cold-agent-probe.sh --judge. The result is labelled probe-only. A runner without PSI or
+# swap is reported "unavailable" and the job passes; only a failed bar fails it. The recipe is written in the script
+# and is not tuned after the first run (the first run is the calibration run, owner 2026-11-29). A slept stub is never
+# woken, so the number carries no resume cost: it is a probe-only ceiling on the relief.
+# The ci repo's own CI job for the source should set COLD_GATE_REQUIRE_PSI=1 so the 1,000-tab sampler gate cannot skip.
+# Never add a pull_request trigger: a fork PR could change this file and run its own code with the source checkout.
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref to probe
+        default: develop
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - id: rt-src
+        name: Token for the next step (contents)
+        uses: termenbox/termenbox-ci/.github/actions/app-token@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read"}'
+      - name: Check out the source
+        env:
+          TOKEN: ${{ steps.rt-src.outputs.token }}
+          REF: ${{ inputs.ref || 'develop' }}
+        run: |
+          set +x
+          git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
+          git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
+          git -C src checkout --quiet --detach "origin/$REF" -- 2>/dev/null || git -C src checkout --quiet --detach "$REF" --
+      - name: Can this runner run the probe?
+        id: can
+        run: |
+          reason=""
+          [ -r /proc/pressure/memory ] && [ -r /proc/vmstat ] || reason="no PSI or vmstat"
+          swap=$(awk '$1=="SwapTotal:"{print $2}' /proc/meminfo)
+          [ "${swap:-0}" -gt 0 ] || reason="${reason:+$reason; }no swap"
+          if [ -n "$reason" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "### Cold agent probe: unavailable on this runner ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        if: steps.can.outputs.ok == 'true'
+      - name: Selftest, then the three pairs
+        if: steps.can.outputs.ok == 'true'
+        env:
+          TERMENBOX_CONFIG_DIR: ${{ runner.temp }}/tb-config
+        run: |
+          cd src
+          sh scripts/cold-agent-probe.sh --selftest
+          set +e
+          sh scripts/cold-agent-probe.sh --run 2> "$RUNNER_TEMP/verdict.txt"
+          rc=$?
+          { echo "### Cold agent probe (probe-only)"; echo '```'; grep -E 'PASS|FAIL|pair ' "$RUNNER_TEMP/verdict.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Keep the log
+        if: always() && steps.can.outputs.ok == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cold_probe
+          path: ${{ runner.temp }}/tb-config/cold_probe.jsonl
+          if-no-files-found: ignore
