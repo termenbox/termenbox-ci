@@ -1033,11 +1033,12 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
         # The profile CI's browser jobs use: this binary is tested, not shipped (release-build builds the shipped one with
         # fat LTO), and LTO over the server crate was 3.5 of the 5.2 minutes every installer leg waited for.
-        run: cargo build --profile ci -p termenbox-server --target ${{ matrix.target }}
+        run: cargo build --profile ci -p termenbox-server -p termenbox-server-ee --target ${{ matrix.target }}
 
       - name: Gate - the binary is fully static
         run: |
-          bin=target/${{ matrix.target }}/ci/termenbox-server
+         for name in termenbox-server termenbox-server-ee; do
+          bin=target/${{ matrix.target }}/ci/$name
           strip "$bin"
           file "$bin"
           # A static binary has no program interpreter and needs no shared library (ldd words this differently
@@ -1045,11 +1046,14 @@ jobs:
           if readelf -l "$bin" | grep -q INTERP; then echo "the binary asks for a dynamic loader"; exit 1; fi
           if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then echo "the binary needs shared libraries:"; readelf -d "$bin" | grep NEEDED; exit 1; fi
           ls -l "$bin"
+         done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: termenbox-server-musl-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/ci/termenbox-server
+          path: |
+            target/${{ matrix.target }}/ci/termenbox-server
+            target/${{ matrix.target }}/ci/termenbox-server-ee
           retention-days: 1
 
       - if: always()
