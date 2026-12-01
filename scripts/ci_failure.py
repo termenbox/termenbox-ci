@@ -46,24 +46,36 @@ ASSERTION = re.compile(r"^[ \t]*FAIL: (?:Error: )?(\S.*?)[ \t]*$", re.M)
 LEADING_NOISE = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:\S+ \(\d+:\d+\): )?(?:\S*:\d+:\d+ )?")
 
 
+MAX_ASSERTIONS = 5  # a script that prints many FAIL: lines must not push the script or test names out of the list
+
+
 def cause_names(text):
-    """Build errors, advisories and script assertions as `build error: ...`, `advisory GHSA-...`, `assertion: ...`."""
+    """Build errors and advisories as `build error: ...` and `advisory GHSA-...`: they come first, being the cause."""
     names = []
     for m in BUILD_ERROR.finditer(text):
         names.append("build error: " + (LEADING_NOISE.sub("", m.group(1)) or m.group(1)))
     names += ["advisory " + m.group(1) for m in ADVISORY.finditer(text)]
-    names += ["assertion: " + m.group(1) for m in ASSERTION.finditer(text)]
     return names
 
 
+def assertion_names(text):
+    """The first few `FAIL:` lines of a browser script as `assertion: ...`; they go after the script and test names."""
+    return ["assertion: " + m.group(1) for m in ASSERTION.finditer(text)][:MAX_ASSERTIONS]
+
+
 def parse_test_names(text):
-    """Failing test names in order of appearance, without duplicates: the causes above first, then the tests."""
+    """Failing test names in order of appearance, without duplicates: build errors and advisories first, then the tests
+    and scripts, then the first few script assertions."""
+    text = ANSI.sub("", text)
     found = []
     for name in cause_names(text):
         if name not in found:
             found.append(name)
     for m in re.finditer("|".join(f"(?:{r.pattern})" for r in (CARGO, NODE, VITEST, SCRIPT)), text, flags=re.M):
         name = next(g for g in m.groups() if g)
+        if name not in found:
+            found.append(name)
+    for name in assertion_names(text):
         if name not in found:
             found.append(name)
     return found
