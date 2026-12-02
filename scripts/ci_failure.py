@@ -35,6 +35,9 @@ NODE = re.compile(r"^\s*not ok \d+ - (.+?)(?:\s+#.*)?\s*$", re.M)
 VITEST = re.compile(r"^(?:\S+ \S+: )?\s*FAIL\s+(\S.*?)\s*$", re.M)
 # The browser scripts: `=== name: FAILED in 23 s ===` after each script that failed (`name@2/9` for a shard of a script).
 SCRIPT = re.compile(r"^=== (\S+): FAILED in \d+ s ===\s*$", re.M)
+# The suite's last line: `FAILED: a, b@2/9`. A script that dies before it prints its own `=== name: FAILED ===` line (a crash, a
+# timeout) is named only here. A line with anything but script names after it is not read.
+SUITE_FAILED = re.compile(r"^FAILED:[ \t]+([\w@./-]+(?:[ \t,]+[\w@./-]+)*)[ \t]*$", re.M)
 
 
 # Causes that are not a test: a bundler error, an advisory the audit reports, a browser script's own `FAIL:` line. Each is
@@ -75,6 +78,10 @@ def parse_test_names(text):
         name = next(g for g in m.groups() if g)
         if name not in found:
             found.append(name)
+    for m in SUITE_FAILED.finditer(text):
+        for name in re.split(r"[ \t,]+", m.group(1)):
+            if name not in found:
+                found.append(name)
     for name in assertion_names(text):
         if name not in found:
             found.append(name)
