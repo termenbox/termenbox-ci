@@ -650,27 +650,37 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      # The crate lives on the branch that adds it; develop has none until that lands, and the job must not fail there.
+      - id: present
+        run: |
+          if [ -d packages/native/browser-host ]; then echo "here=true" >> "$GITHUB_OUTPUT"; else echo "here=false" >> "$GITHUB_OUTPUT"; echo "no packages/native/browser-host on this commit: nothing to build"; fi
+
+      - if: steps.present.outputs.here == 'true'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           components: clippy
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - if: steps.present.outputs.here == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/native/browser-host
           save-if: ${{ github.event.client_payload.event == 'push' }}
 
       - name: Test and lint the host
+        if: steps.present.outputs.here == 'true'
         working-directory: packages/native/browser-host
         run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
 
       - name: Build the host binary
+        if: steps.present.outputs.here == 'true'
         working-directory: packages/native/browser-host
         run: cargo build --locked --release
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: steps.present.outputs.here == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: termenbox-browser-host
           path: packages/native/browser-host/target/release/termenbox-browser-host
@@ -748,12 +758,14 @@ jobs:
 
       - run: chmod +x bin/termenbox-server*
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      # Absent when the commit has no host crate (the probe then reports it as not read).
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: termenbox-browser-host
           path: bin
 
-      - run: chmod +x bin/termenbox-browser-host
+      - run: '[ ! -f bin/termenbox-browser-host ] || chmod +x bin/termenbox-browser-host'
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
