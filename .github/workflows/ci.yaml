@@ -786,6 +786,27 @@ jobs:
       - name: Check the built pages
         run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
 
+      - name: Sample the CPU while the scripts run
+        shell: bash
+        run: |
+          # A reading, not a gate: how busy a shard's runner is while it waits on timers, for the choice between more
+          # shards, fewer shards with concurrent scripts, and shorter timers.
+          nohup python3 - "$RUNNER_TEMP/cpu-samples.txt" > /dev/null 2>&1 <<'PY' &
+          import sys, time
+          def read():
+              f = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+              return sum(f), f[3] + f[4]
+          t0, i0 = read()
+          with open(sys.argv[1], "w") as out:
+              while True:
+                  time.sleep(5)
+                  t1, i1 = read()
+                  out.write("%.1f\n" % (100.0 * (1 - (i1 - i0) / max(1, t1 - t0))))
+                  out.flush()
+                  t0, i0 = t1, i1
+          PY
+          echo $! > "$RUNNER_TEMP/cpu-sampler.pid"
+
       - name: Browser end-to-end scripts and resource gates (e2e/suite.mjs lists them)
         working-directory: packages/client
         env:
@@ -795,6 +816,20 @@ jobs:
           # The workspace roll-up invariants fail the run (plan workspace-status-rollup, step 5), not just list.
           STATUS_ROLLUP: strict
         run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Report the CPU of the shard
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat "$RUNNER_TEMP/cpu-sampler.pid")" 2>/dev/null || true
+          python3 - "$RUNNER_TEMP/cpu-samples.txt" "$(nproc)" "${{ matrix.shard }}" <<'PY'
+          import sys
+          v = sorted(float(x) for x in open(sys.argv[1]).read().split())
+          if v:
+              n = len(v)
+              low = sum(1 for x in v if x < 25) / n
+              print("::notice title=e2e shard %s cpu::cpus=%s samples=%d (5 s each) busy p50=%.0f%% p90=%.0f%% mean=%.0f%% below 25%%: %.0f%% of the time" % (sys.argv[3], sys.argv[2], n, v[n // 2], v[int(n * 0.9)], sum(v) / n, 100 * low))
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
