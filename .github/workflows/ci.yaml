@@ -815,7 +815,7 @@ jobs:
           E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
           # The workspace roll-up invariants fail the run (plan workspace-status-rollup, step 5), not just list.
           STATUS_ROLLUP: strict
-        run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }} --parallel 3
 
       - name: Report the CPU of the shard
         if: always()
