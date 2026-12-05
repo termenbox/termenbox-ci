@@ -722,7 +722,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4]
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
@@ -794,7 +794,7 @@ jobs:
           E2E_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
           # The workspace roll-up invariants fail the run (plan workspace-status-rollup, step 5), not just list.
           STATUS_ROLLUP: strict
-        run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }} --parallel 3
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
