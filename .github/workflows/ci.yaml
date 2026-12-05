@@ -739,7 +739,7 @@ jobs:
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, gate, rust-build, pages, tmux, browser-host]
-    if: needs.changes.outputs.smoke != 'true'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.smoke != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -849,7 +849,7 @@ jobs:
   browsers:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
     needs: [changes, gate]
-    if: needs.changes.outputs.scripted == 'true'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.scripted == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -950,7 +950,7 @@ jobs:
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
     needs: [changes, gate, rust-build, static, pages]
-    if: needs.changes.outputs.smoke != 'true'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.smoke != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1186,7 +1186,7 @@ jobs:
   e2e-static:
     name: Browser end-to-end with the static binary
     needs: [changes, gate, static, pages, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -1390,7 +1390,7 @@ jobs:
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
     needs: [changes, gate, static, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1465,7 +1465,7 @@ jobs:
   container-installer:
     name: Container installer
     needs: [changes, gate, static]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
