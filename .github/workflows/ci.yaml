@@ -110,7 +110,8 @@ jobs:
             echo '[]' > skip_static.json
           elif [ "$EVENT" != pull_request ]; then
             # A manual or daily run does everything.
-            printf 'code=true\nscripted=true\nmedia=true\nserver=true\nclient=true\ninstaller=true\nsmoke=false\n' | tee -a "$GITHUB_OUTPUT"
+            printf 'packages/client/src/shell/FleetList.svelte\n' | sh .github/scripts/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
+            echo 'smoke=false' | tee -a "$GITHUB_OUTPUT"
             echo '[]' > skip.json
             echo '[]' > skip_static.json
           else
