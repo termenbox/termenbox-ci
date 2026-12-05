@@ -725,6 +725,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Fail when a cheap check failed or was cancelled
+        shell: bash
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
