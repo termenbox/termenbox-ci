@@ -37,7 +37,6 @@ concurrency:
 # branch and never writes, so PR branches cannot evict the 10 GB budget that master/develop caches live in.
 #
 # Job graph (the critical path is rust-build -> e2e / browsers-real; lint and tests run beside it, not before it):
-#   gate                                          (the cheap checks green or skipped: the browser and installer jobs wait for it, so a red cheap check skips them)
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
 #   client                                        (typecheck, build, unit tests, bundle gate)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
@@ -714,32 +713,10 @@ jobs:
   #
   # The script list is spread over the shards by suite.mjs (heaviest first, weights in that file): to use more machines,
   # add a number to `shard`.
-  # The cheap, deterministic checks (each ends in about a minute): when one of them is red the expensive browser and
-  # installer jobs below are skipped instead of running for half an hour, and the result job reports the run red. A check that
-  # was skipped for scope counts as passed here. The jobs that wait on this one start when the slowest of the six ends.
-  gate:
-    name: Cheap checks
-    needs: [changes, supply-chain, commit-ids, security-surface, rust-lint, native]
-    if: ${{ always() && needs.changes.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Fail when a cheap check failed or was cancelled
-        shell: bash
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          echo "$NEEDS" | python3 -c '
-          import json, sys
-          bad = [n + ": " + j["result"] for n, j in json.load(sys.stdin).items() if j["result"] in ("failure", "cancelled")]
-          print("not green: " + ", ".join(bad) if bad else "cheap checks green or skipped")
-          sys.exit(1 if bad else 0)
-          '
-
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [changes, gate, rust-build, pages, tmux, browser-host]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.smoke != 'true') }}
+    needs: [changes, rust-build, pages, tmux, browser-host]
+    if: needs.changes.outputs.smoke != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -848,8 +825,8 @@ jobs:
   # `CI failures` issue when a new build has a new digest, and the next change here bumps both lines.
   browsers:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
-    needs: [changes, gate]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.scripted == 'true') }}
+    needs: changes
+    if: needs.changes.outputs.scripted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -949,8 +926,8 @@ jobs:
   # binary has no glibc dependency and is also the production binary, so this matches what users install.
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
-    needs: [changes, gate, rust-build, static, pages]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.smoke != 'true') }}
+    needs: [changes, rust-build, static, pages]
+    if: needs.changes.outputs.smoke != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1185,8 +1162,8 @@ jobs:
   # directory announce) cannot reach a release unnoticed.
   e2e-static:
     name: Browser end-to-end with the static binary
-    needs: [changes, gate, static, pages, tmux]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
+    needs: [changes, static, pages, tmux]
+    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -1389,8 +1366,8 @@ jobs:
   # key, then install, install again, a refused tampered release, and a revert that restores the machine.
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
-    needs: [changes, gate, static, tmux]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
+    needs: [changes, static, tmux]
+    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1464,8 +1441,8 @@ jobs:
   # daemon, a local registry, and signed manifests that name the images by digest.
   container-installer:
     name: Container installer
-    needs: [changes, gate, static]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped') && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') }}
+    needs: [changes, static]
+    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -1917,7 +1894,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() }}
-    needs: [changes, gate, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
