@@ -45,10 +45,12 @@ class CheckManifest(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def refused(self, m, version=V, channel=C):
+    def refused(self, m, version=V, channel=C, because=None):
         with self.assertRaises(SystemExit) as raised:
             check_manifest.check(m, self.assets, version, channel)
         self.assertIn("manifest refused", str(raised.exception))
+        if because:
+            self.assertIn(because, str(raised.exception))
 
     def test_the_manifest_of_the_built_files_passes(self):
         check_manifest.check(self.m, self.assets, V, C)
@@ -95,33 +97,33 @@ class CheckManifest(unittest.TestCase):
 
     def test_an_ee_entry_must_name_ee_and_a_free_one_may_only_name_free(self):
         add_ee(self.m, self.assets)
-        for mutate in (
-            lambda m: m["binaries_ee"]["x86_64"].pop("edition"),
-            lambda m: m["binaries_ee"]["x86_64"].update(edition="free"),
-            lambda m: m["binaries"]["x86_64"].update(edition="ee"),
-            lambda m: m["binaries"]["x86_64"].update(edition="gold"),
+        for mutate, because in (
+            (lambda m: m["binaries_ee"]["x86_64"].pop("edition"), "must name the edition ee"),
+            (lambda m: m["binaries_ee"]["x86_64"].update(edition="free"), "must name the edition ee"),
+            (lambda m: m["binaries"]["x86_64"].update(edition="ee"), "must name the edition free or none"),
+            (lambda m: m["binaries"]["x86_64"].update(edition="gold"), "must name the edition free or none"),
         ):
             m = copy.deepcopy(self.m)
             mutate(m)
-            self.refused(m)
+            self.refused(m, because=because)
         self.m["binaries"]["x86_64"]["edition"] = "free"
         check_manifest.check(self.m, self.assets, V, C)
 
     def test_a_partial_or_malformed_ee_edition_is_refused(self):
         add_ee(self.m, self.assets)
-        for mutate in (
-            lambda m: m["binaries_ee"].pop("aarch64"),
-            lambda m: m["binaries_ee"]["x86_64"].update(sha256="0" * 64),
-            lambda m: m["image_ee"].update(x86_64="latest"),
+        for mutate, because in (
+            (lambda m: m["binaries_ee"].pop("aarch64"), "binaries_ee must list exactly"),
+            (lambda m: m["binaries_ee"]["x86_64"].update(sha256="0" * 64), "does not match its hash"),
+            (lambda m: m["image_ee"].update(x86_64="latest"), "image_ee must hold one sha256 digest"),
         ):
             m = copy.deepcopy(self.m)
             mutate(m)
-            self.refused(m)
+            self.refused(m, because=because)
 
     def test_an_ee_asset_that_is_not_among_the_built_files_is_refused(self):
         add_ee(self.m, self.assets)
         (self.assets / "termenbox-server-ee-x86_64-linux").unlink()
-        self.refused(self.m)
+        self.refused(self.m, because="is not among the built files")
 
 
 if __name__ == "__main__":
