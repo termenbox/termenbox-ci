@@ -36,13 +36,14 @@ concurrency:
 # Caches (Swatinem/rust-cache) are written only by pushes to master/develop (save-if). A PR restores from its base
 # branch and never writes, so PR branches cannot evict the 10 GB budget that master/develop caches live in.
 #
-# Job graph (the critical path is rust-build -> e2e / browsers-real; lint and tests run beside it, not before it):
+# Job graph (the critical path is rust-build -> e2e / browsers-real-chromium; lint and tests run beside it, not before it):
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
 #   client                                        (typecheck, build, unit tests, bundle gate)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
-#   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
+#   browsers-real-chromium    needs rust-build, pages (the dynamic binary); browsers-real (the other engines) needs static, pages (the musl binary)
+#   e2e                       needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
 #   static (x86_64, aarch64) -> e2e-static (+ pages, tmux), installer (+ tmux)
 #   ci                                            (single result for branch protection)
 
@@ -69,6 +70,7 @@ jobs:
       smoke: ${{ steps.scope.outputs.smoke }}
       browsers_matrix: ${{ steps.matrices.outputs.browsers }}
       real_matrix: ${{ steps.matrices.outputs.real }}
+      real_chromium_matrix: ${{ steps.matrices.outputs.real_chromium }}
       static_matrix: ${{ steps.matrices.outputs.static }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
@@ -163,7 +165,10 @@ jobs:
           JSON
           pick() { jq -c --slurpfile skip "$2" '. as $all | $all | map(select(. as $e | ($skip[0] | any(. as $s | $s | to_entries | all(.value == $e[.key]))) | not))' "$1"; }
           echo "browsers=$(pick browsers.json skip.json)" | tee -a "$GITHUB_OUTPUT"
-          echo "real=$(pick real.json skip.json)" | tee -a "$GITHUB_OUTPUT"
+          # The Chromium leg runs on the dynamic build and the other engines on the static build: two jobs, so each waits
+          # only for the binary it downloads.
+          echo "real=$(pick real.json skip.json | jq -c 'map(select(.engine != "chromium"))')" | tee -a "$GITHUB_OUTPUT"
+          echo "real_chromium=$(pick real.json skip.json | jq -c 'map(select(.engine == "chromium"))')" | tee -a "$GITHUB_OUTPUT"
           echo "static=$(pick static.json skip_static.json)" | tee -a "$GITHUB_OUTPUT"
 
       - if: always()
@@ -926,7 +931,7 @@ jobs:
   # binary has no glibc dependency and is also the production binary, so this matches what users install.
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
-    needs: [changes, rust-build, static, pages]
+    needs: [changes, static, pages]
     if: needs.changes.outputs.smoke != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -962,16 +967,9 @@ jobs:
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
       - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
 
-      # Chromium leg keeps using the dynamic build from rust-build (it runs on the bare ubuntu-latest runner
-      # where glibc 2.39 is available). The container legs use the static musl build (no glibc dependency).
+      # The legs here run in the CI container and use the static musl build (no glibc dependency); the Chromium leg
+      # is its own job below and waits for the dynamic build instead.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: matrix.engine == 'chromium'
-        with:
-          name: termenbox-server
-          path: bin
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: matrix.engine != 'chromium'
         with:
           name: termenbox-server-musl-x86_64
           path: bin
@@ -1025,6 +1023,106 @@ jobs:
         with:
           key: ${{ secrets.LOG_KEY }}
           name: browsers-real-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
+  browsers-real-chromium:
+    name: Browser matrix, real server (${{ matrix.name }})
+    needs: [changes, rust-build, pages]
+    if: needs.changes.outputs.smoke != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.real_chromium_matrix) }}
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      # Chromium leg keeps using the dynamic build from rust-build (it runs on the bare ubuntu-latest runner
+      # where glibc 2.39 is available). The container legs use the static musl build (no glibc dependency).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      - name: Check the built pages
+        run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
+
+      - name: Run the scripts (suite:size:ratio list from the matrix)
+        shell: bash
+        working-directory: packages/client
+        env:
+          # HOME is not set here: an empty string for chromium reaches the server and the browser as HOME="".
+          # The container legs export HOME=/root in the script below.
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+          RUN_ENGINE: ${{ matrix.engine }}
+          RUN_LIST: ${{ matrix.runs }}
+          RUN_ARTIFACTS: ${{ runner.temp }}/e2e-artifacts
+        run: |
+          [ "$RUN_ENGINE" != "chromium" ] && export HOME=/root
+          fail=0
+          for run in $RUN_LIST; do
+            IFS=: read -r suite size dpr <<< "$run"
+            tag="$suite-$RUN_ENGINE-$size-${dpr}x"
+            echo "=== $tag ==="
+            mkdir -p "$RUN_ARTIFACTS/$tag"
+            E2E_ENGINE="$RUN_ENGINE" E2E_VIEWPORT="$size" E2E_DPR="$dpr" E2E_ARTIFACTS="$RUN_ARTIFACTS/$tag" \
+              node e2e/suite.mjs "$suite" || { echo "::error::$tag failed"; fail=1; }
+            # The runs used to be separate machines: leave nothing of one run for the next.
+            tmux kill-server 2>/dev/null || true
+          done
+          exit $fail
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: e2e-failure-real-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: browsers-real-chromium-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -1785,7 +1883,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() }}
-    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, pages, e2e, browsers, browsers-real, browsers-real-chromium, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1806,11 +1904,11 @@ jobs:
               result = job["result"]
               if result == "success":
                   continue
-              smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer", "container-installer")
+              smoke_skips = ("e2e", "browsers-real", "browsers-real-chromium", "static", "e2e-static", "installer", "container-installer")
               server, client, installer = out.get("server") != "false", out.get("client") != "false", out.get("installer") != "false"
               scoped = (
                   (name in ("rust-lint", "rust-test") and not server)
-                  or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
+                  or (name in ("rust-build", "e2e", "browsers-real", "browsers-real-chromium") and not server and not client)
                   or (name in ("tmux", "installer", "container-installer", "e2e-static") and not server and not installer)
               )
               allowed = result == "skipped" and ((out.get("code") == "false" and not (name == "client" and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
