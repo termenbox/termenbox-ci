@@ -1625,6 +1625,13 @@ jobs:
         if: hashFiles('scripts/check-free-binary.mjs', 'packages/server-ee/Cargo.toml') != ''
         run: node scripts/check-free-binary.mjs scan --expect target/ci/termenbox-server-ee
 
+      - name: Binary sizes of both editions (a meter, not a gate)
+        if: hashFiles('packages/server-ee/Cargo.toml') != ''
+        run: |
+          for b in termenbox-server termenbox-server-ee; do
+            echo "$b $(stat -c %s "target/ci/$b") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
       - name: The free server answers an unsupported frame
         if: hashFiles('scripts/check-free-binary.mjs') != ''
         run: node scripts/check-free-binary.mjs frame
