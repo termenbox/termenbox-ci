@@ -1398,7 +1398,8 @@ jobs:
           path: tmux-dist
 
       - name: Make signed test releases (0.1.0, a newer one, a broken one, a frozen one), each with the bundled tmux
-        run: .github/scripts/make-test-releases.sh release/termenbox-server work tmux-dist
+        # The EE build, when this branch has one, is the other edition release2 offers the switch scenario.
+        run: .github/scripts/make-test-releases.sh release/termenbox-server work tmux-dist $([ -f release/termenbox-server-ee ] && echo release/termenbox-server-ee)
 
       - name: Start a machine with systemd
         run: |
