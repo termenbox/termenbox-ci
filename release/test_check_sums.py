@@ -50,6 +50,17 @@ class CheckSums(unittest.TestCase):
         (self.dir / "install-verified.sh").write_bytes(b"changed")
         self.refused(text)
 
+    def test_the_ee_binaries_are_optional_but_not_unchecked(self):
+        ee = [f"termenbox-server-ee-{a}-linux" for a in check_sums.ARCHES]
+        self.names += ee
+        for n in ee:
+            (self.dir / n).write_bytes(n.encode())
+        check_sums.check(self.sums(), self.dir, self.manifest)
+        check_sums.check(self.sums([n for n in self.names if n not in ee]), self.dir, self.manifest)
+        text = self.sums()
+        (self.dir / ee[0]).write_bytes(b"changed")
+        self.refused(text)
+
     def test_an_extra_missing_or_repeated_name_is_refused(self):
         self.refused(self.sums() + "0" * 64 + "  evil.sh\n")
         self.refused(self.sums([n for n in self.names if n != "NOTICES"]))

@@ -109,7 +109,7 @@ jobs:
           TERMENBOX_BUILD: ${{ inputs.sha }}
           # the binary reports the full SemVer, and so knows its own channel
           TERMENBOX_RELEASE_VERSION: ${{ inputs.version }}
-        run: cargo build --release --locked -p termenbox-server --target ${{ matrix.target }}
+        run: cargo build --release --locked -p termenbox-server $([ -d packages/server-ee ] && echo -p termenbox-server-ee) --target ${{ matrix.target }}
 
       - name: Gate - the binary reports the release version, not a dev build
         env:
@@ -134,6 +134,19 @@ jobs:
           if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then echo "the binary needs shared libraries"; exit 1; fi
           mkdir -p dist
           cp "$bin" dist/termenbox-server-${{ matrix.arch }}-linux
+
+      # The EE edition is a second binary of the same release. A commit from before the split has none.
+      - name: Gate - the EE binary names its edition and is fully static
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [ -d packages/server-ee ] || { echo "no packages/server-ee on this commit: no EE binary"; exit 0; }
+          bin=target/${{ matrix.target }}/release/termenbox-server-ee
+          strip "$bin"
+          if readelf -l "$bin" | grep -q INTERP; then echo "the EE binary asks for a dynamic loader"; exit 1; fi
+          if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then echo "the EE binary needs shared libraries"; exit 1; fi
+          if [ "$ARCH" = x86_64 ]; then test "$("$bin" edition)" = ee; fi
+          cp "$bin" dist/termenbox-server-ee-$ARCH-linux
 
       # The tmux build depends on the pinned sources only, not on the version: take the one the tmux job of ci.yaml saved
       # (the same key), and build it here only when it is not there.
@@ -160,6 +173,7 @@ jobs:
           name: release-${{ matrix.arch }}
           path: |
             dist/termenbox-server-${{ matrix.arch }}-linux
+            dist/termenbox-server-ee-${{ matrix.arch }}-linux
             dist/tmux-${{ matrix.arch }}-linux
           retention-days: 7
 
@@ -241,10 +255,27 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox:${VERSION}" image-digests.json --commit "$SHA" --run-id "$RUN_ID"
+          # the EE image exists only for a commit with the EE package (docker-build.yaml builds it then)
+          if [ -d packages/server-ee ]; then
+            python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox-ee:${VERSION}" image-digests-ee.json --commit "$SHA" --run-id "$RUN_ID"
+          fi
+
+      # Each image reports the edition it is: the free image `free`, the EE image `ee`. A tag that swapped them would
+      # hand a free box the EE binary at its next container update.
+      - name: Gate - each image reports its edition
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # a commit from before the edition split has no `edition` command and no EE image
+          [ -d packages/server-ee ] || exit 0
+          test "$(docker run --rm "ghcr.io/termenbox/termenbox:${VERSION}" termenbox-server edition)" = free
+          test "$(docker run --rm "ghcr.io/termenbox/termenbox-ee:${VERSION}" termenbox-server edition)" = ee
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-image
-          path: image-digests.json
+          path: |
+            image-digests.json
+            image-digests-ee.json
           retention-days: 7
 
       - if: always()
@@ -304,6 +335,7 @@ jobs:
       - name: Write the manifest
         run: |
           image=""; [ ! -f dist/image-digests.json ] || image="--image-digests dist/image-digests.json"
+          [ ! -f dist/image-digests-ee.json ] || image="$image --image-digests-ee dist/image-digests-ee.json"
           python3 "$TB_RELEASE_TOOLS/make_manifest.py" "$VERSION" dist dist/manifest.json --channel "$CHANNEL" --tag "$TAG" $image
 
       - name: The manifest lists tmux for both architectures, with its notices
@@ -697,7 +729,7 @@ jobs:
           files=(dist/termenbox-server-x86_64-linux dist/termenbox-server-aarch64-linux
             dist/tmux-x86_64-linux dist/tmux-aarch64-linux dist/tmux-COPYING dist/tmux-libevent-LICENSE dist/tmux-ncurses-COPYING
             dist/LICENSE dist/NOTICES dist/SHA256SUMS dist/manifest.json dist/manifest.json.sig)
-          for f in install.sh install-verified.sh uninstall-verified.sh; do [ ! -f "dist/$f" ] || files+=("dist/$f"); done
+          for f in install.sh install-verified.sh uninstall-verified.sh termenbox-server-ee-x86_64-linux termenbox-server-ee-aarch64-linux; do [ ! -f "dist/$f" ] || files+=("dist/$f"); done
           files+=(dist/SHA256SUMS.sig)
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A run again after R2 succeeded and this step did not. The R2 step above has just found the published manifest

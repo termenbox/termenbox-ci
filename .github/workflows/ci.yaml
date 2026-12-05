@@ -1568,6 +1568,79 @@ jobs:
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
+  # The free binary holds no EE code: the five proofs of scripts/check-free-binary.mjs.
+  # `tree` and `markers` read the sources, `scan` the built binaries (the EE one must hold the markers, so a scan that
+  # finds nothing anywhere cannot pass), `frame` the unsupported-frame test. A branch from before the split has neither the
+  # script nor the EE package, and each step then says so and passes.
+  edition-proofs:
+    name: Free binary holds no EE code
+    needs: [changes, rust-build]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: target/ci
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-ci
+          save-if: false
+
+      - name: The free package does not depend on the EE crate
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs tree
+
+      - name: Every marker is in the EE sources and in no free crate
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs markers
+
+      - name: The free binary holds no marker
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs scan target/ci/termenbox-server
+
+      - name: The EE binary holds the markers
+        if: hashFiles('scripts/check-free-binary.mjs', 'packages/server-ee/Cargo.toml') != ''
+        run: node scripts/check-free-binary.mjs scan --expect target/ci/termenbox-server-ee
+
+      - name: The free server answers an unsupported frame
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs frame
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: edition-proofs-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
   # Supply chain (plan step C.5): `cargo deny` for advisories and the
   # licence policy (deny.toml), and `pnpm audit` against the dated allowlist (.github/audit-allowlist.txt).
   # Runs for every pull request, whatever it touches, because a new advisory appears without any change here.
@@ -1593,6 +1666,13 @@ jobs:
           manifest-path: packages/server/Cargo.toml
           command: check licenses advisories
 
+      # The EE binary has its own dependency set. A branch from before the edition split has no such package.
+      - if: hashFiles('packages/server-ee/Cargo.toml') != ''
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: packages/server-ee/Cargo.toml
+          command: check licenses advisories
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
@@ -1603,6 +1683,27 @@ jobs:
 
       - name: Audit the npm dependencies
         run: node scripts/check-pnpm-audit.mjs
+
+      # One CycloneDX SBOM per binary from `cargo metadata`; the free one names no EE crate (gen-sbom.mjs).
+      - name: SBOM of each binary
+        if: hashFiles('scripts/gen-sbom.mjs') != ''
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sbom"
+          cargo metadata --format-version 1 --locked --manifest-path packages/server/Cargo.toml > "$RUNNER_TEMP/sbom/free.metadata.json"
+          node scripts/gen-sbom.mjs "$RUNNER_TEMP/sbom/free.metadata.json" termenbox-server "$RUNNER_TEMP/sbom/termenbox-server.cdx.json"
+          if [ -f packages/server-ee/Cargo.toml ]; then
+            cargo metadata --format-version 1 --locked --manifest-path packages/server-ee/Cargo.toml > "$RUNNER_TEMP/sbom/ee.metadata.json"
+            node scripts/gen-sbom.mjs "$RUNNER_TEMP/sbom/ee.metadata.json" termenbox-server-ee "$RUNNER_TEMP/sbom/termenbox-server-ee.cdx.json"
+          fi
+
+      - name: Keep the SBOMs
+        if: hashFiles('scripts/gen-sbom.mjs') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/*.cdx.json
+          retention-days: 3
 
       - if: always()
         id: finish
@@ -1785,7 +1886,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() }}
-    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1809,7 +1910,7 @@ jobs:
               smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer", "container-installer")
               server, client, installer = out.get("server") != "false", out.get("client") != "false", out.get("installer") != "false"
               scoped = (
-                  (name in ("rust-lint", "rust-test") and not server)
+                  (name in ("rust-lint", "rust-test", "edition-proofs") and not server)
                   or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
                   or (name in ("tmux", "installer", "container-installer", "e2e-static") and not server and not installer)
               )

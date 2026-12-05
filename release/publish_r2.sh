@@ -122,6 +122,10 @@ type_of() {
   esac
 }
 files="termenbox-server-x86_64-linux termenbox-server-aarch64-linux tmux-x86_64-linux tmux-aarch64-linux tmux-COPYING tmux-libevent-LICENSE tmux-ncurses-COPYING LICENSE NOTICES SHA256SUMS manifest.json.sig manifest.json"
+# The EE binaries ship when the release built them (a tag from before the edition split has none).
+for f in termenbox-server-ee-x86_64-linux termenbox-server-ee-aarch64-linux; do
+  [ ! -f "$dist/$f" ] || files="$f $files"
+done
 [ "$freeze" = false ] || files="manifest.json.sig manifest.json"
 for f in $files; do [ -f "$dist/$f" ] || { echo "missing $dist/$f"; exit 1; }; done
 if [ "$freeze" = false ] && [ "$published" = false ]; then

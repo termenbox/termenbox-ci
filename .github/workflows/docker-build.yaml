@@ -5,6 +5,8 @@ run-name: "Image ${{ github.event.client_payload.tag || github.event.client_payl
 # The image tags follow the channels: a stable tag pushes latest, X.Y and X.Y.Z; a beta tag pushes beta
 # and the exact version; a nightly pushes nightly and the exact version. `latest` moves only for a stable tag, never
 # for a push to master, and there is no `edge`. release_plan.py decides, so the tags cannot drift from the release.
+# Two images are built from one Dockerfile: termenbox (free) and termenbox-ee (EDITION_PKG=termenbox-server-ee),
+# with the same tags. A commit without packages/server-ee builds the free image only.
 on:
   repository_dispatch:
     types: [source-pushed]
@@ -78,6 +80,8 @@ jobs:
       version: ${{ steps.p.outputs.version }}
       sha: ${{ steps.p.outputs.sha }}
       channel: ${{ steps.p.outputs.channel }}
+      editions: ${{ steps.p.outputs.editions }}
+      matrix: ${{ steps.p.outputs.matrix }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
       - uses: termenbox/termenbox-ci/.github/actions/release-tools@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
@@ -116,7 +120,7 @@ jobs:
             files=$(git diff --name-only "$BASE...HEAD" 2>/dev/null || git diff --name-only "$BASE" HEAD 2>/dev/null) || run=true
             for f in $files; do
               case "$f" in
-                docker/*|packages/core/*|packages/server/*|packages/agent/*|Cargo.toml|Cargo.lock) run=true ;;
+                docker/*|packages/core/*|packages/server/*|packages/server-ee/*|packages/ee/*|packages/agent/*|Cargo.toml|Cargo.lock) run=true ;;
               esac
             done
             [ "$run" = true ] || echo "::notice::no file of the image changed"
@@ -128,6 +132,13 @@ jobs:
           {
             if [ "$TB_EVENT" = pull_request ]; then channel=""; fi
             echo "run=$run"; echo "channel=$channel"; echo "version=$version"; echo "sha=$SHA"
+            # one build per architecture and edition; a pull request builds amd64 only, and a commit from before the
+            # edition split has no EE package
+            editions='["free"]'; [ ! -d packages/server-ee ] || editions='["free","ee"]'
+            archs='[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+            if [ "$TB_EVENT" = pull_request ]; then archs='[{"arch":"amd64","runner":"ubuntu-latest"}]'; fi
+            echo "editions=$editions"
+            echo "matrix=$(jq -cn --argjson a "$archs" --argjson e "$editions" '{include: [$e[] as $ed | $a[] | . + {edition: $ed}]}')"
             echo "tags<<EOF"; for t in $tags; do echo "type=raw,value=$t"; done; echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -177,17 +188,19 @@ jobs:
   # (the Actions cache has a 10 GB per-repository cap that two architectures' layers were filling).
   # A pull request builds amd64 only: it pushes nothing, and the arm64 build would only repeat the same compile.
   build:
-    name: Build ${{ matrix.arch }}
+    name: Build ${{ matrix.edition }} ${{ matrix.arch }}
     needs: plan
     # !cancelled() because the approve job above is skipped for a call from a release run, and a skipped ancestor
     # would otherwise skip this job too.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
     strategy:
       fail-fast: true
-      matrix: ${{ fromJSON((github.event.client_payload.event || github.event_name) == 'pull_request' && '{"include":[{"arch":"amd64","runner":"ubuntu-latest"}]}' || '{"include":[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]}') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     environment: ${{ needs.plan.outputs.channel }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      IMAGE_NAME: ${{ matrix.edition == 'ee' && 'termenbox/termenbox-ee' || 'termenbox/termenbox' }}
     permissions:
       contents: read
       packages: write
@@ -219,6 +232,7 @@ jobs:
           build-args: |
             TERMENBOX_BUILD=${{ needs.plan.outputs.sha }}
             TERMENBOX_RELEASE_VERSION=${{ needs.plan.outputs.version }}
+            EDITION_PKG=${{ matrix.edition == 'ee' && 'termenbox-server-ee' || 'termenbox-server' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
             dev.termenbox.release.run=${{ github.run_id }}
@@ -249,7 +263,7 @@ jobs:
         if: env.PUSH == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: digests-${{ matrix.arch }}
+          name: digests-${{ matrix.edition }}-${{ matrix.arch }}
           path: /tmp/digests/*
           retention-days: 1
 
@@ -272,9 +286,14 @@ jobs:
     name: Publish manifest
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (github.event.client_payload.event || github.event_name) != 'pull_request' && needs.plan.outputs.run == 'true' }}
     needs: [plan, build]
+    strategy:
+      matrix:
+        edition: ${{ fromJSON(needs.plan.outputs.editions) }}
     environment: ${{ needs.plan.outputs.channel }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      IMAGE_NAME: ${{ matrix.edition == 'ee' && 'termenbox/termenbox-ee' || 'termenbox/termenbox' }}
     permissions:
       contents: read
       packages: write
@@ -286,7 +305,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: /tmp/digests
-          pattern: digests-*
+          pattern: digests-${{ matrix.edition }}-*
           merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
