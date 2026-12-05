@@ -46,7 +46,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_EC2_METADATA_DISABLED: 'true'
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}

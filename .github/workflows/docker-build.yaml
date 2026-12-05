@@ -83,11 +83,11 @@ jobs:
       editions: ${{ steps.p.outputs.editions }}
       matrix: ${{ steps.p.outputs.matrix }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
 
       # The whole history: the security review gate below asks whether the commit is on master.
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -148,7 +148,7 @@ jobs:
       - name: Token for the review repo
         id: reviews
         if: steps.p.outputs.run == 'true' && (github.event.client_payload.event || github.event_name) != 'pull_request' && inputs.tags == ''
-        uses: termenbox/termenbox-ci/.github/actions/app-token@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -172,7 +172,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           key: ${{ secrets.LOG_KEY }}
           name: plan-${{ strategy.job-index }}
@@ -207,9 +207,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -269,7 +269,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           key: ${{ secrets.LOG_KEY }}
           name: build-${{ strategy.job-index }}
@@ -300,7 +300,7 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -329,7 +329,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           key: ${{ secrets.LOG_KEY }}
           name: manifest-${{ strategy.job-index }}
@@ -367,7 +367,7 @@ jobs:
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
-      - uses: termenbox/termenbox-ci/.github/actions/post-status@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+      - uses: termenbox/termenbox-ci/.github/actions/post-status@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
