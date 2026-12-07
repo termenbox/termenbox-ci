@@ -238,3 +238,47 @@ jobs:
         Known and accepted for this release:
         - The web client at app.termenbox.dev is deployed after this release is published, once its bundle has been signed offline. Until then the previous client is served; it verifies this release's signed manifest in the same way.
         - The signing and update trust roots were reviewed by the maintainer's own process only, not by an independent human reader.
+
+  # The Android app carries the web client inside it, so a client change reaches phones only through a new APK. Once this
+  # release has published, this job starts the APK build of termenbox-native-ci at the release commit, named after the
+  # server version (v0.2.2 builds wrapper-0.2.2). It holds only the dispatcher app's key, minted for actions write on
+  # that one repository; the build there still waits for its own approval before it signs. It never turns the release
+  # red: a skipped or failed start is written to the run's summary.
+  apk:
+    name: Android APK
+    needs: [gate, release]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.run == 'true' && needs.gate.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Token for the wrapper repo (actions write)
+        id: native
+        if: needs.release.result == 'success'
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        with:
+          app-id: ${{ secrets.DISPATCHER_APP_ID }}
+          app-key: ${{ secrets.DISPATCHER_APP_KEY }}
+          repository: termenbox/termenbox-native-ci
+          permissions: '{"actions":"write"}'
+      - name: Start the APK build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native.outputs.token }}
+          RELEASE: ${{ needs.release.result }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SHA: ${{ github.event.client_payload.sha }}
+          CHANNEL: stable
+        run: |
+          note() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          [ "$RELEASE" = success ] || { note "No APK build: the release finished $RELEASE."; exit 0; }
+          printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || { note "No APK build: $VERSION is not a version the APK takes."; exit 0; }
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { note "No APK build: no release commit."; exit 0; }
+          [ -n "$GH_TOKEN" ] || { note "No APK build: no token for termenbox-native-ci (the dispatcher app needs actions write there)."; exit 0; }
+          tag="wrapper-$VERSION"
+          if gh workflow run build.yaml -R termenbox/termenbox-native-ci -f sha="$SHA" -f tag="$tag" -f channel="$CHANNEL"; then
+            note "APK build started in termenbox-native-ci: tag $tag, channel $CHANNEL, commit $SHA."
+          else
+            note "The APK build did not start (tag $tag): start it by hand with the same inputs."
+          fi
