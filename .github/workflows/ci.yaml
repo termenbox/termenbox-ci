@@ -1594,11 +1594,6 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: termenbox-server
-          path: target/ci
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -1608,6 +1603,13 @@ jobs:
         with:
           shared-key: rust-ci
           save-if: false
+
+      # After the cache: on a partial key match (any Cargo.lock change) rust-cache pre-cleans target/, deleting every
+      # file under target/ci, so binaries downloaded before it are gone and the scan fails on a missing file.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: target/ci
 
       - name: The free package does not depend on the EE crate
         if: hashFiles('scripts/check-free-binary.mjs') != ''
