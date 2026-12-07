@@ -1594,11 +1594,6 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: termenbox-server
-          path: target/ci
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -1608,6 +1603,13 @@ jobs:
         with:
           shared-key: rust-ci
           save-if: false
+
+      # After the cache: on a partial key match (any Cargo.lock change) rust-cache pre-cleans target/, deleting every
+      # file under target/ci, so binaries downloaded before it are gone and the scan fails on a missing file.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: target/ci
 
       - name: The free package does not depend on the EE crate
         if: hashFiles('scripts/check-free-binary.mjs') != ''
@@ -1692,6 +1694,46 @@ jobs:
       - name: Audit the npm dependencies
         run: node scripts/check-pnpm-audit.mjs
 
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: supply-chain-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
+  # The SBOMs are built apart from the audits: a job that runs a dependency audit does not upload an artifact
+  # (sweep/check-security-jobs.mjs).
+  sbom:
+    name: SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
       # One CycloneDX SBOM per binary from `cargo metadata`; the free one names no EE crate (gen-sbom.mjs).
       - name: SBOM of each binary
         if: hashFiles('scripts/gen-sbom.mjs') != ''
@@ -1718,7 +1760,7 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
         with:
           key: ${{ secrets.LOG_KEY }}
-          name: supply-chain-${{ strategy.job-index }}
+          name: sbom-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -1894,7 +1936,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() }}
-    needs: [changes, security-surface, supply-chain, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
