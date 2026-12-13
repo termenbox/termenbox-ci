@@ -51,9 +51,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -135,7 +135,7 @@ jobs:
 
       - id: docs-pub
         name: Token to push the scorecard branch and open its pull request
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -192,7 +192,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           key: ${{ secrets.LOG_KEY }}
           name: weekly-${{ strategy.job-index }}

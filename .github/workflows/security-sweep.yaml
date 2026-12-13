@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           path: source
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -137,7 +137,7 @@ jobs:
     steps:
       - name: Token for the review repo
         id: reviews
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}

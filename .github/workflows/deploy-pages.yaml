@@ -79,9 +79,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -104,7 +104,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           key: ${{ secrets.LOG_KEY }}
           name: build-${{ strategy.job-index }}
@@ -134,14 +134,14 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
 
       # A staged bundle is deployed from the commit its release tag points to: read that commit from the source with a
       # read-only token, so the checkout below is exactly it.
       - name: Token to read the release tag
         id: tagtok
         if: inputs.tag != ''
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -163,7 +163,7 @@ jobs:
           case "$sha" in ""|*[!0-9a-f]*) echo "tag $TAG is not in the source"; exit 1 ;; esac
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           sha: ${{ steps.tagsha.outputs.sha || github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -221,7 +221,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
         with:
           key: ${{ secrets.LOG_KEY }}
           name: deploy-${{ strategy.job-index }}
