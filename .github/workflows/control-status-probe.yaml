@@ -1,0 +1,62 @@
+name: Control plane status probe
+# (plan public-launch 2.4). Every 5 minutes, from a hosted runner outside the
+# project's own machines: asks https://control.termenbox.dev/v1/health, adds the result to a 90-day history and force-pushes it as
+# the only commit of the `status` branch of this repo. The landing site's worker serves that file as /status.json (cached 60 s,
+# GitHub's raw host caches up to 5 minutes more; the page calls a probe older than 30 minutes stale). No secret is used except the
+# GITHUB_TOKEN of this run.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: control-status-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    name: Probe the control plane and publish the history
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
+        with:
+          sha: ''
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - name: Read the history of the last run
+        # From git, not from the raw host (it caches for minutes and a stale copy would be pushed over a newer one). Only "the
+        # branch does not exist yet" starts an empty history; any other failure fails the run and pushes nothing.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/status" && cd "$RUNNER_TEMP/status"
+          git init -q -b status
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git ls-remote --exit-code --heads origin status >/dev/null 2>&1; then
+            git -c "http.extraheader=$auth" fetch -q --depth 1 origin status
+            git checkout -q FETCH_HEAD -- status.json
+            node -e 'JSON.parse(require("fs").readFileSync("status.json","utf8"))' || { echo "the published history is damaged: not overwriting it"; exit 1; }
+          else
+            [ $? -eq 2 ] || { echo "cannot list the remote"; exit 1; }
+            echo '{"days":[]}' > status.json
+          fi
+      - name: Probe and add the sample
+        # The script exits 3 when the control plane did not answer (the sample is written first and kept); any other failure is a
+        # crash and fails the run without a push.
+        run: node scripts/status-probe.mjs "$RUNNER_TEMP/status/status.json" || [ $? -eq 3 ]
+      - name: Publish the history as the status branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/status"
+          git checkout -q --orphan publish
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add status.json
+          git commit -q -m 'status'
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q --force origin publish:status
