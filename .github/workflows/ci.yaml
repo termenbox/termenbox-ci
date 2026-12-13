@@ -3,7 +3,7 @@ run-name: "CI · ${{ github.event.client_payload.pr && format('PR #{0}', github.
 
 on:
   repository_dispatch:
-    types: [source-pushed]
+    types: [source-pushed, source-draft, source-ready]
   workflow_dispatch:
     inputs:
       sha:
@@ -101,8 +101,10 @@ jobs:
           GH_TOKEN: ${{ steps.files-token.outputs.token }}
           EVENT: ${{ github.event.client_payload.event }}
           PR: ${{ github.event.client_payload.pr }}
+          DRAFT: ${{ github.event.client_payload.draft }}
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = push ] || [ "$DRAFT" = true ]; then
+            # A push to a draft pull request runs the same smoke set (R171 2.1); the full set runs at ready and on each push after it.
             # A push repeats the run its pull request passed: build, lint, unit tests and one Chromium leg, and the
             # `ci` status still posts. The other engines and the binaries run on the daily run.
             printf 'code=true\nscripted=true\nmedia=true\nserver=true\nclient=true\ninstaller=true\nsmoke=true\n' | tee -a "$GITHUB_OUTPUT"

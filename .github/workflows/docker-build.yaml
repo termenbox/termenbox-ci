@@ -9,7 +9,7 @@ run-name: "Image ${{ github.event.client_payload.tag || github.event.client_payl
 # with the same tags. A commit without packages/server-ee builds the free image only.
 on:
   repository_dispatch:
-    types: [source-pushed]
+    types: [source-pushed, source-ready]
   workflow_call:
     inputs:
       sha: { description: 'commit to build', required: true, type: string }

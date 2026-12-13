@@ -45,7 +45,8 @@ export function plan(event, p) {
     if (!pr || !["opened", "synchronize", "reopened", "ready_for_review"].includes(p.action)) return null;
     if (!isSource(pr.head.repo)) return null; // never a fork
     if (!BRANCHES.includes(pr.base.ref)) return null;
-    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number) };
+    // draft and action ride in the payload: a draft runs the smoke set (ci.yaml), ready_for_review starts the full set (R171 2.1)
+    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), draft: pr.draft === true ? "true" : "false", action: p.action };
   }
   if (event === "issue_comment") {
     if (p.action !== "created" || !p.issue) return null;
@@ -93,7 +94,12 @@ export function typesFor(cp, p) {
     const types = ["source-pushed"];
     return mayChangeImage(p) ? [...types, "source-image"] : types;
   }
-  if (cp.event === "pull_request") return ["source-pushed"];
+  if (cp.event === "pull_request") {
+    // A push to a draft runs the smoke set of DECISION-0221 (source-draft); the full set runs once at ready (source-ready) and on
+    // each push after it (source-pushed), which is what every pull request ran before drafts were the first stop (R171 2.1).
+    if (cp.draft === "true") return ["source-draft"];
+    return [cp.action === "ready_for_review" ? "source-ready" : "source-pushed"];
+  }
   return ["source-comment"];
 }
 

@@ -5,7 +5,7 @@ run-name: "go-getter checks · ${{ github.event.client_payload.pr && format('PR 
 
 on:
   repository_dispatch:
-    types: [source-pushed]
+    types: [source-pushed, source-ready]
   workflow_dispatch:
     inputs:
       sha:
