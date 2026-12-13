@@ -59,11 +59,22 @@ runs:
         python3 "$py" comment --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$body" 2>/dev/null || { rm -f "$body"; exit 0; }
         [ -s "$body" ] || exit 0
         n="$(gh issue list --label ci-failure --state open --search '"CI failures" in:title' --json number,title --jq '[.[] | select(.title == "CI failures")][0].number // empty' 2>/dev/null)" || n=""
+        # A rolling issue that fills up stops taking comments, and this step says nothing on failure, so the log went silent for days.
+        # Past 2000 comments the issue is closed and a new one with the same title takes over; the reader looks at every issue with the title.
+        if [ -n "$n" ]; then
+          have="$(gh api "repos/$GH_REPO/issues/$n" --jq .comments 2>/dev/null)" || have=0
+          if [ "${have:-0}" -ge 2000 ] 2>/dev/null; then
+            gh issue close "$n" --comment "Full: a new CI failures issue takes over." >/dev/null 2>&1 || true
+            n=""
+          fi
+        fi
         if [ -z "$n" ]; then
           gh label create ci-failure --color B60205 --description "A job of the ci repo failed" >/dev/null 2>&1 || true
           url="$(gh issue create --title "CI failures" --label ci-failure --body "Rolling log of failed ci-repo jobs: one comment per failure, scrubbed. Written by termenbox-ci .github/actions/finish." 2>/dev/null)" && n="${url##*/}"
         fi
-        [ -n "$n" ] && gh issue comment "$n" --body-file "$body" >/dev/null 2>&1
+        if [ -z "$n" ] || ! gh issue comment "$n" --body-file "$body" >/dev/null 2>&1; then
+          echo "::warning::the failure comment of this job was not posted"
+        fi
         rm -f "$body"
         exit 0
     - shell: bash
