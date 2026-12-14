@@ -1,0 +1,51 @@
+name: Seal a silent job's log
+description: For a job that runs pull request code and holds no secret. Names the failure, seals the job's quiet log with the PUBLIC key checked into this repo (a random key encrypts the log, the public key encrypts that key) and uploads it. Only the report job and the owner hold the private half.
+inputs:
+  name: { description: Artifact name stem, required: true }
+  status: { description: "The calling job's status (job.status). Only `failure` names a failure.", default: '' }
+  results: { description: "'true' on a job that runs tests: a marker file in the sealed artifact tells the aggregating job to open the log on success too and post the per-test names. The names are read there, never here: this job holds no key.", default: '' }
+outputs:
+  summary:
+    description: One line (140 characters at most) naming the failed job, its step and first failing tests. Empty unless the job failed.
+    value: ${{ steps.fail.outputs.summary }}
+runs:
+  using: composite
+  steps:
+    - id: fail
+      if: ${{ inputs.status == 'failure' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        JOB: ${{ github.job }}
+      run: |
+        f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || : > "$f"
+        py="$GITHUB_ACTION_PATH/../../../scripts/ci_failure.py"
+        out="$(python3 "$py" summary --job "$JOB" --log "$f" 2>/dev/null | head -n1)" || out="$JOB failed"
+        [ -n "$out" ] || out="$JOB failed"
+        echo "summary=$out" >> "$GITHUB_OUTPUT"
+    - id: seal
+      shell: bash
+      env:
+        RESULTS: ${{ inputs.results }}
+      run: |
+        # The key comes from this action's own checkout (the ci repo), never from the workspace that holds the source.
+        pub="$GITHUB_ACTION_PATH/../../keys/log-seal.pub.pem"
+        f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || : > "$f"
+        d="$RUNNER_TEMP/sealed"; rm -rf "$d"; mkdir -p "$d"
+        if openssl pkey -pubin -in "$pub" -noout 2>/dev/null; then
+          k="$(openssl rand -hex 32)"
+          printf '%s' "$k" | openssl pkeyutl -encrypt -pubin -inkey "$pub" -pkeyopt rsa_padding_mode:oaep -out "$d/key.enc" 2>/dev/null \
+            && printf '%s' "$k" | openssl enc -aes-256-cbc -pbkdf2 -salt -pass stdin -in "$f" -out "$d/quiet.log.enc" 2>/dev/null \
+            || rm -f "$d"/*
+        fi
+        [ -f "$d/key.enc" ] || echo "no seal key: this job's log is not kept"
+        # The marker is only a flag for the aggregating job; the log itself stays sealed (AES-CBC is not authenticated, which is fine:
+        # a tampered artifact can only fail to open or post scrubbed attacker text to the private repo).
+        if [ "$RESULTS" = true ] && [ -f "$d/key.enc" ]; then : > "$d/results"; fi
+        rm -f "$f"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.name }}-log-sealed
+        path: ${{ runner.temp }}/sealed
+        retention-days: 7
+        if-no-files-found: ignore

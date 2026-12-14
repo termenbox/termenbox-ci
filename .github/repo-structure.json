@@ -46,6 +46,7 @@
         "DISPATCHER_APP_ID",
         "DISPATCHER_APP_KEY",
         "LOG_KEY",
+        "LOG_OPEN_KEY",
         "REPORTER_APP_ID",
         "REPORTER_APP_KEY",
         "WEBHOOK_SECRET"

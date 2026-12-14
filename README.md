@@ -26,6 +26,13 @@ node scripts/bump-self-refs.mjs <commit of main>
 `repo-checks` runs `scripts/check-self-refs.mjs`, which fails when two references name different commits or when the
 commit is not on `main`.
 
+## Logs and keys of the jobs that run pull request code
+
+A job that runs a pull request's code holds no key after its checkout step: the checkout token is read-only and minted before the
+code, and the job's log is sealed by `.github/actions/seal` with the public key `.github/keys/log-seal.pub.pem` (until that file holds a
+key, the log is not kept). Statuses and the failure report belong to jobs that run none of that code (`report`, `ci`), which read
+`needs.<job>.result`; the `ci` job opens the sealed logs with the private half (secret `LOG_OPEN_KEY`).
+
 ## Questions and problems
 
 Ask in the [product repository](https://github.com/termenbox/termenbox). Issues and discussions are switched off here.

@@ -58,7 +58,7 @@ jobs:
           "$RUNNER_TEMP/zizmor/bin/pip" install --quiet zizmor==1.32.0
           "$RUNNER_TEMP/zizmor/bin/zizmor" --offline --min-severity high --config .github/zizmor.yml .github/workflows
       - name: Tests of the checks and of the Worker triggers
-        run: node --test sweep/*.test.mjs scripts/check-action-refs.test.mjs scripts/check-self-refs.test.mjs scripts/check-gate-token.test.mjs scripts/check-retired-tokens.test.mjs scripts/checkout-private.test.mjs scripts/app-token.test.mjs scripts/check-apt-cached-scope.test.mjs scripts/check-pages-group.test.mjs scripts/check-approval-jobs.test.mjs scripts/check-cache-refs.test.mjs release/verify_origin.test.mjs worker/triggers.test.mjs worker/app-token.test.mjs scripts/ci-failure-results.test.mjs
+        run: node --test sweep/*.test.mjs scripts/check-action-refs.test.mjs scripts/check-self-refs.test.mjs scripts/check-gate-token.test.mjs scripts/check-retired-tokens.test.mjs scripts/checkout-private.test.mjs scripts/app-token.test.mjs scripts/check-apt-cached-scope.test.mjs scripts/check-pages-group.test.mjs scripts/check-approval-jobs.test.mjs scripts/check-cache-refs.test.mjs release/verify_origin.test.mjs worker/triggers.test.mjs worker/app-token.test.mjs scripts/ci-failure-results.test.mjs scripts/seal-finish.test.mjs
       - name: Tests of the release scripts
         run: |
           for t in release/test-*.sh; do echo "$t"; sh "$t" > /dev/null; done
