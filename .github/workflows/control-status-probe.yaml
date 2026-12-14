@@ -1,21 +1,23 @@
 name: Control plane status probe
-# (plan public-launch 2.4). Every 5 minutes, from a hosted runner outside the
-# project's own machines: asks https://control.termenbox.dev/v1/health, adds the result to a 90-day history and force-pushes it as
-# the only commit of the `status` branch of this repo. The landing site's worker serves that file as /status.json (cached 60 s,
-# GitHub's raw host caches up to 5 minutes more; the page calls a probe older than 30 minutes stale). No secret is used except the
-# GITHUB_TOKEN of this run.
+# Every 5 minutes, from a hosted runner outside the project's own machines: asks https://control.termenbox.dev/v1/health, adds the
+# result to a 90-day history and force-pushes it as the only commit of the `status` branch of this repo. The landing site's worker
+# serves that file as /status.json (cached 60 s, GitHub's raw host caches up to 5 minutes more; the page calls a probe older than
+# 30 minutes stale).
+# Two jobs. `probe` runs the probe script from the source repo and holds read access only; `publish` holds write access and
+# runs no source code: it checks the shape of the file `probe` hands over, then pushes it. Secrets: the reporter app key, used only
+# by the checkout step of `probe` to read the script (no later step sees it), and the GITHUB_TOKEN of this run.
 on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: control-status-probe
   cancel-in-progress: false
 jobs:
   probe:
-    name: Probe the control plane and publish the history
+    name: Probe the control plane
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -37,24 +39,68 @@ jobs:
           git init -q -b status
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          if git ls-remote --exit-code --heads origin status >/dev/null 2>&1; then
+          rc=0
+          git ls-remote --exit-code --heads origin status >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -eq 0 ]; then
             git -c "http.extraheader=$auth" fetch -q --depth 1 origin status
             git checkout -q FETCH_HEAD -- status.json
-            node -e 'JSON.parse(require("fs").readFileSync("status.json","utf8"))' || { echo "the published history is damaged: not overwriting it"; exit 1; }
-          else
-            [ $? -eq 2 ] || { echo "cannot list the remote"; exit 1; }
+            # The same shape rule as the publish job: a history that parses but is not a list of days is damaged too.
+            node -e '
+              const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const ok = h && typeof h === "object" && Array.isArray(h.days) &&
+                h.days.every((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
+                  Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.ok >= 0 && d.ok <= d.total);
+              process.exit(ok ? 0 : 1);
+            ' status.json || { echo "the published history is damaged: not overwriting it"; exit 1; }
+          elif [ "$rc" -eq 2 ]; then
             echo '{"days":[]}' > status.json
+          else
+            echo "cannot list the remote"; exit 1
           fi
       - name: Probe and add the sample
         # The script exits 3 when the control plane did not answer (the sample is written first and kept); any other failure is a
         # crash and fails the run without a push.
         run: node scripts/status-probe.mjs "$RUNNER_TEMP/status/status.json" || [ $? -eq 3 ]
-      - name: Publish the history as the status branch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: control-status
+          path: ${{ runner.temp }}/status/status.json
+          retention-days: 1
+          if-no-files-found: error
+  publish:
+    name: Publish the history as the status branch
+    needs: probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: control-status
+          path: ${{ runner.temp }}/in
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - name: Check the shape of the history, then publish it
+        # The file comes from a job that ran source code: accept only a history of days with a date and integer counts.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd "$RUNNER_TEMP/status"
-          git checkout -q --orphan publish
+          set -eu
+          f="$RUNNER_TEMP/in/status.json"
+          [ "$(wc -c < "$f")" -lt 100000 ] || { echo "history too large"; exit 1; }
+          node -e '
+            const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const ok = h && typeof h === "object" && Array.isArray(h.days) && h.days.length > 0 && h.days.length <= 120 &&
+              h.days.every((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
+                Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.ok >= 0 && d.ok <= d.total);
+            process.exit(ok ? 0 : 1);
+          ' "$f" || { echo "the history has the wrong shape: not publishing it"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
+          cp "$f" status.json
+          git init -q -b publish
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add status.json
