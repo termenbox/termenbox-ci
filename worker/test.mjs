@@ -9,7 +9,7 @@ assert.equal(plan("push", { repository: repo, ref: "refs/heads/develop", after: 
 assert.equal(plan("push", { repository: repo, ref: "refs/tags/v1.2.3", after: A, before: Z }).event, "tag");
 assert.equal(plan("push", { repository: { full_name: "evil/x" }, ref: "refs/heads/develop", after: A }), null);
 const pr = (head, action = "opened") => ({ repository: repo, action, pull_request: { number: 7, head: { sha: A, repo: head }, base: { sha: B, ref: "develop" } } });
-assert.deepEqual(plan("pull_request", pr(repo)), { event: "pull_request", sha: A, base: B, pr: "7" });
+assert.deepEqual(plan("pull_request", pr(repo)), { event: "pull_request", sha: A, base: B, pr: "7", draft: "false", action: "opened" });
 assert.equal(plan("pull_request", pr({ full_name: "fork/termenbox" })), null);
 assert.equal(plan("pull_request", pr(repo, "closed")), null);
 assert.equal(plan("issue_comment", { repository: repo, action: "created", issue: { number: 3, pull_request: {} }, comment: { id: 9, body: "/regen" } }), null);
