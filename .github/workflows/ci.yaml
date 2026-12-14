@@ -40,6 +40,7 @@ concurrency:
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
 #   client                                        (typecheck, build, unit tests, bundle gate)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
+#   quarantine                                    (the listed flaky tests, run with retries; never blocks, not in `ci`)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
 #   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
@@ -542,8 +543,17 @@ jobs:
       - name: Install tmux (end-to-end tests drive real sessions)
         run: sudo apt-get update && sudo apt-get install -y tmux
 
+      # Tests parked in the source's quarantine list are skipped here and run by the `quarantine` job. The list is a queue:
+      # an entry needs an issue and a date, and one older than 30 days fails this step. A ref without the reader skips both.
+      - name: Check the quarantine list
+        if: hashFiles('scripts/quarantine.mjs') != ''
+        run: node scripts/quarantine.mjs lint
+
       - name: Run tests
-        run: cargo test --workspace
+        run: |
+          skip=""
+          if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
+          cargo test --workspace -- $skip
         env:
           # The container updater's test uses the runner's Docker and a local registry.
           TERMENBOX_E2E_DOCKER: "1"
@@ -572,6 +582,84 @@ jobs:
         with:
           key: ${{ secrets.LOG_KEY }}
           name: rust-test-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
+  # The tests in the source's quarantine list. The blocking jobs skip them; this job still runs every one on every pull
+  # request, retries a failure twice (the only place a retry exists) and reports names and counts in the run summary. It is
+  # not in the `ci` job's needs and not a required check, so a red here never blocks a merge. A listed test that no
+  # longer exists fails the job, so a renamed test cannot leave the list quietly.
+  quarantine:
+    name: Rust (quarantined tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - name: Count the list
+        id: list
+        run: |
+          n=0
+          if [ -f scripts/quarantine.mjs ]; then n="$(node scripts/quarantine.mjs count)"; fi
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          [ "$n" != 0 ] || echo "Quarantine: no tests listed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Rust toolchain
+        if: steps.list.outputs.count != '0'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      # Restores what rust-test saved; never writes (the blocking job owns the cache).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.list.outputs.count != '0'
+        with:
+          shared-key: rust-test
+          save-if: 'false'
+
+      - name: Install tmux (end-to-end tests drive real sessions)
+        if: steps.list.outputs.count != '0'
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Run the quarantined tests (up to 3 attempts)
+        if: steps.list.outputs.count != '0'
+        env:
+          LISTED: ${{ steps.list.outputs.count }}
+          TERMENBOX_E2E_DOCKER: "1"
+        run: |
+          only="$(node scripts/quarantine.mjs only rust)"
+          attempt=1
+          while :; do
+            cargo test --workspace -- $only 2>&1 | tee "$RUNNER_TEMP/quarantine.out"
+            status=${PIPESTATUS[0]}
+            # libtest passes a run in which a name matched nothing: count what ran, so a stale entry fails.
+            ran="$(awk '/^test result:/ { n += $4 } END { print n + 0 }' "$RUNNER_TEMP/quarantine.out")"
+            if [ "$status" = 0 ] && [ "$ran" -ge "$LISTED" ]; then result=passed; break; fi
+            if [ "$status" = 0 ]; then result="missing: $ran of $LISTED ran"; break; fi
+            [ "$attempt" -lt 3 ] || { result=failed; break; }
+            attempt=$((attempt + 1))
+          done
+          echo "Quarantine: $LISTED listed, $result after $attempt attempt(s)." >> "$GITHUB_STEP_SUMMARY"
+          [ "$result" = passed ] || { echo "::error::quarantine $result"; exit 1; }
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: quarantine-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
