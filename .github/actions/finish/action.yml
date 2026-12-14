@@ -82,7 +82,9 @@ runs:
           python3 "$py" comment --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$body" 2>/dev/null || rm -f "$body"
         fi
         rbody="$RUNNER_TEMP/results-comment.md"
-        [ -s "$body" ] || [ -s "$rbody" ] || exit 0
+        # The re-run report of the rerun-failed action, when the job ran one: names of the tests that passed on a second run.
+        fbody="$RUNNER_TEMP/flaked-comment.md"
+        [ -s "$body" ] || [ -s "$rbody" ] || [ -s "$fbody" ] || exit 0
         n="$(gh issue list --label ci-failure --state open --search '"CI failures" in:title' --json number,title --jq '[.[] | select(.title == "CI failures")][0].number // empty' 2>/dev/null)" || n=""
         # A rolling issue that fills up stops taking comments, and this step says nothing on failure, so the log went silent for days.
         # Past 2000 comments the issue is closed and a new one with the same title takes over; the reader looks at every issue with the title.
@@ -105,7 +107,10 @@ runs:
         if [ -s "$rbody" ] && [ -n "$n" ]; then
           gh issue comment "$n" --body-file "$rbody" >/dev/null 2>&1 || echo "::warning::the results comment of this job was not posted"
         fi
-        rm -f "$body" "$rbody"
+        if [ -s "$fbody" ] && [ -n "$n" ]; then
+          gh issue comment "$n" --body-file "$fbody" >/dev/null 2>&1 || echo "::warning::the re-run comment of this job was not posted"
+        fi
+        rm -f "$body" "$rbody" "$fbody"
         exit 0
     - shell: bash
       env:
