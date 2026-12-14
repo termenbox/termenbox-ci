@@ -311,6 +311,7 @@ jobs:
           key: ${{ secrets.LOG_KEY }}
           name: client-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
@@ -595,6 +596,7 @@ jobs:
           key: ${{ secrets.LOG_KEY }}
           name: rust-test-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
@@ -916,6 +918,7 @@ jobs:
           key: ${{ secrets.LOG_KEY }}
           name: e2e-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
@@ -1011,6 +1014,7 @@ jobs:
           key: ${{ secrets.LOG_KEY }}
           name: browsers-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
@@ -1131,6 +1135,7 @@ jobs:
           key: ${{ secrets.LOG_KEY }}
           name: browsers-real-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-

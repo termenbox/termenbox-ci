@@ -8,6 +8,7 @@ inputs:
   app-id: { description: "The reporter app's id (secret REPORTER_APP_ID): an issues-write token of one hour is minted for the source in place of log-token", default: '' }
   app-key: { description: "The reporter app's private key (secret REPORTER_APP_KEY)", default: '' }
   secrets: { description: "Secret values of the calling job (toJSON(secrets), or one value per line for a release or deploy job): every one is scrubbed from what is posted.", default: '' }
+  results: { description: "'true' on a job that runs tests: the per-test results are written to a second encrypted artifact, and a scrubbed list of the names is posted to the private source repo (with an app id or log token).", default: '' }
   needs: { description: "toJSON(needs), for the aggregating `ci` job: its summary then lists the failed jobs and nothing is posted.", default: '' }
 outputs:
   summary:
@@ -33,8 +34,28 @@ runs:
         fi
         out="$(printf '%s' "$out" | head -n1)"; [ -n "$out" ] || out="ci failed"
         echo "summary=$out" >> "$GITHUB_OUTPUT"
+    - id: results
+      if: ${{ inputs.results == 'true' && (inputs.status == 'success' || inputs.status == 'failure') && inputs.needs == '' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        SCRUB_SECRETS: ${{ inputs.secrets }}
+        LOG_KEY: ${{ inputs.key }}
+        JOB: ${{ github.job }}
+        SHA: ${{ github.event.client_payload.sha || github.sha }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        # Per-test results of the job: a scrubbed JSON kept only encrypted, and a short comment body for the post step.
+        f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || exit 0
+        py="$GITHUB_ACTION_PATH/../../../scripts/ci_failure.py"
+        rm -f "$RUNNER_TEMP/results-comment.md" "$RUNNER_TEMP/results.json"
+        python3 "$py" results --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$RUNNER_TEMP/results-comment.md" --json "$RUNNER_TEMP/results.json" 2>/dev/null || { rm -f "$RUNNER_TEMP/results-comment.md" "$RUNNER_TEMP/results.json"; exit 0; }
+        [ -f "$RUNNER_TEMP/results.json" ] || exit 0
+        openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/results.json" -out "$RUNNER_TEMP/results.json.enc" 2>/dev/null || rm -f "$RUNNER_TEMP/results-comment.md"
+        rm -f "$RUNNER_TEMP/results.json"
+        exit 0
     - id: post
-      if: ${{ inputs.status == 'failure' && (inputs.log-token != '' || inputs.app-id != '') && inputs.needs == '' }}
+      if: ${{ (inputs.status == 'failure' || inputs.results == 'true') && (inputs.log-token != '' || inputs.app-id != '') && inputs.needs == '' }}
       continue-on-error: true
       shell: bash
       env:
@@ -45,6 +66,7 @@ runs:
         SCRUB_SECRETS: ${{ inputs.secrets }}
         LOG_KEY: ${{ inputs.key }}
         JOB: ${{ github.job }}
+        STATUS: ${{ inputs.status }}
         SHA: ${{ github.event.client_payload.sha || github.sha }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
@@ -56,8 +78,11 @@ runs:
         f="$RUNNER_TEMP/quiet.log"; body="$RUNNER_TEMP/failure-comment.md"; rm -f "$body"
         py="$GITHUB_ACTION_PATH/../../../scripts/ci_failure.py"
         [ -f "$f" ] || exit 0
-        python3 "$py" comment --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$body" 2>/dev/null || { rm -f "$body"; exit 0; }
-        [ -s "$body" ] || exit 0
+        if [ "$STATUS" = failure ]; then
+          python3 "$py" comment --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$body" 2>/dev/null || rm -f "$body"
+        fi
+        rbody="$RUNNER_TEMP/results-comment.md"
+        [ -s "$body" ] || [ -s "$rbody" ] || exit 0
         n="$(gh issue list --label ci-failure --state open --search '"CI failures" in:title' --json number,title --jq '[.[] | select(.title == "CI failures")][0].number // empty' 2>/dev/null)" || n=""
         # A rolling issue that fills up stops taking comments, and this step says nothing on failure, so the log went silent for days.
         # Past 2000 comments the issue is closed and a new one with the same title takes over; the reader looks at every issue with the title.
@@ -72,10 +97,15 @@ runs:
           gh label create ci-failure --color B60205 --description "A job of the ci repo failed" >/dev/null 2>&1 || true
           url="$(gh issue create --title "CI failures" --label ci-failure --body "Rolling log of failed ci-repo jobs: one comment per failure, scrubbed. Written by termenbox-ci .github/actions/finish." 2>/dev/null)" && n="${url##*/}"
         fi
-        if [ -z "$n" ] || ! gh issue comment "$n" --body-file "$body" >/dev/null 2>&1; then
-          echo "::warning::the failure comment of this job was not posted"
+        if [ -s "$body" ]; then
+          if [ -z "$n" ] || ! gh issue comment "$n" --body-file "$body" >/dev/null 2>&1; then
+            echo "::warning::the failure comment of this job was not posted"
+          fi
         fi
-        rm -f "$body"
+        if [ -s "$rbody" ] && [ -n "$n" ]; then
+          gh issue comment "$n" --body-file "$rbody" >/dev/null 2>&1 || echo "::warning::the results comment of this job was not posted"
+        fi
+        rm -f "$body" "$rbody"
         exit 0
     - shell: bash
       env:
@@ -88,5 +118,12 @@ runs:
       with:
         name: ${{ inputs.name }}-log-encrypted
         path: ${{ runner.temp }}/quiet.log.enc
+        retention-days: 7
+        if-no-files-found: ignore
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      if: ${{ inputs.results == 'true' && inputs.needs == '' }}
+      with:
+        name: ${{ inputs.name }}-results-encrypted
+        path: ${{ runner.temp }}/results.json.enc
         retention-days: 7
         if-no-files-found: ignore
