@@ -23,7 +23,7 @@ jobs:
     environment: docs
     timeout-minutes: 10
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -45,7 +45,7 @@ jobs:
       - id: pub-prices
         if: env.changed == 'yes'
         name: Token for the prices repo
-        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}

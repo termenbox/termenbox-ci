@@ -58,7 +58,13 @@ def build_report(kind, names, rerun_text, job, sha, run_url, environ):
     """(summary line of counts, issue comment). A name that is not seen passing on the re-run counts as failed again."""
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha or ""):
         sha = "unknown"
-    passed, _ = outcomes(kind, rerun_text)
+    passed, failed_again = outcomes(kind, rerun_text)
+    if not passed and not failed_again:
+        # no test line at all: the re-run did not build or did not start, so nothing is known about any name
+        unit = "test" if kind == "cargo" else "test file"
+        summary = (f"Re-run of the {len(names)} failed {unit}{'' if len(names) == 1 else 's'} (once, report only): build error, "
+                   "nothing ran. The job stays red.")
+        return summary, "\n".join([f"**{job}** re-run on `{sha}`", "", f"Run: {run_url}", "", summary])
     flaked = [n for n in names if n in passed]
     real = [n for n in names if n not in passed]
     unit = "test" if kind == "cargo" else "test file"

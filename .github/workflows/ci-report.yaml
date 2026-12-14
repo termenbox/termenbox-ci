@@ -33,9 +33,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -46,7 +46,7 @@ jobs:
 
       - id: issues-token
         name: Token to read the failure issue and post the report
-        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -79,7 +79,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: report-${{ strategy.job-index }}

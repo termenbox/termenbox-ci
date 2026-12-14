@@ -85,3 +85,9 @@ test("a very long comment is cut, not refused", () => {
   assert.equal(r.status, 0);
   assert.ok(com.length <= 65536);
 });
+
+test("a re-run with no test line is a build error, never a count of real failures", () => {
+  const { sum, com } = report("cargo", ["a::t", "b::u"], "error[E0432]: unresolved import\nerror: could not compile `x`\n");
+  assert.match(sum, /^Re-run of the 2 failed tests \(once, report only\): build error, nothing ran\. The job stays red\.\n$/);
+  assert.ok(!/failed again/.test(sum + com) && !/a::t/.test(com));
+});

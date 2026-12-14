@@ -5,6 +5,7 @@ inputs:
   status: { description: "The calling job's status (job.status). Only `failure` runs anything.", default: '' }
   job: { description: Job name for the report, default: '' }
   secrets: { description: "Secret values of the calling job, scrubbed from every name written (same value as the finish step's)", default: '' }
+  cargo-args: { description: "cargo only: the flags the job's own test command uses before `--` (features, packages, profile), so the re-run reuses its build", default: '--workspace' }
   filter: { description: "vitest only: the package filter the test run uses, as pnpm takes it", default: '' }
 runs:
   using: composite
@@ -16,6 +17,7 @@ runs:
       env:
         KIND: ${{ inputs.kind }}
         FILTER: ${{ inputs.filter }}
+        CARGO_ARGS: ${{ inputs.cargo-args }}
         SCRUB_SECRETS: ${{ inputs.secrets }}
         JOB: ${{ inputs.job || github.job }}
         SHA: ${{ github.event.client_payload.sha || github.sha }}
@@ -35,7 +37,7 @@ runs:
         mapfile -t list < "$names"
         case "$KIND" in
           cargo) args=(); for n in "${list[@]}"; do args+=(--exact "$n"); done
-                 cargo test --workspace --no-fail-fast -- "${args[@]}" > "$out" 2>&1 || true ;;
+                 cargo test $CARGO_ARGS --no-fail-fast -- "${args[@]}" > "$out" 2>&1 || true ;;
           vitest) if [ -n "$FILTER" ]; then pnpm --filter "$FILTER" exec vitest run "${list[@]}" > "$out" 2>&1 || true
                   else pnpm exec vitest run "${list[@]}" > "$out" 2>&1 || true; fi ;;
         esac

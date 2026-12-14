@@ -23,7 +23,7 @@ jobs:
       BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
       TERMENBOX_INTERNAL_KEY: ${{ secrets.INTERNAL_KEY }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           sha: ''
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -42,7 +42,7 @@ jobs:
           node scripts/telemetry-board.mjs
       - name: Token to open notices
         id: notices
-        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
