@@ -7,7 +7,8 @@ run-name: "CI shuffled · ${{ inputs.sha || 'the head of develop' }}"
 # What is shuffled, and what is not:
 #   Rust:   the order of the tests inside each test binary (libtest --shuffle). Binaries still run one after the other in cargo's order,
 #           and doc tests are not run here. The tests quarantined for ci.yaml are skipped here too.
-#   Client: the order of the test files and of the tests inside each file (vitest --sequence.shuffle).
+#   Client: the order of the test files and of the tests inside each file (vitest --sequence.shuffle). The quarantine list names Rust
+#           tests only, so nothing is skipped here.
 #   Not shuffled: the browser and real-server scripts (they run on ci.yaml only) and the node tests of scripts.
 #
 # The seeds of the night are printed in the run summary, with counts and nothing else: no test name reaches this public log. To replay a
@@ -37,8 +38,9 @@ on:
 permissions:
   contents: read
 
+# The same cargo env as ci.yaml, so the restored cache key and its fingerprints match.
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
@@ -93,6 +95,9 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
+      - name: Print the commit under test
+        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -115,9 +120,16 @@ jobs:
           sparse-checkout: scripts/shuffle-seeds.mjs
           sparse-checkout-cone-mode: false
 
-      # Built the usual way so the restored cache serves it; only the run below sets the variable that lets stable libtest shuffle.
+      # Built the usual way so the restored cache serves it; only the steps below set the variable that lets stable libtest shuffle.
       - name: Build the tests
         run: cargo test --workspace --lib --bins --tests --no-run
+
+      # Setting the variable can make cargo rebuild; this measures it (a count of crates, no names) before the runs, which then
+      # find the build in place either way.
+      - name: Check that the shuffle variable does not rebuild
+        run: |
+          RUSTC_BOOTSTRAP=1 cargo test --workspace --lib --bins --tests --no-run > "$RUNNER_TEMP/rebuild.out" 2>&1 || true
+          echo "Rebuild with the shuffle variable: $(grep -c '^ *Compiling' "$RUNNER_TEMP/rebuild.out" || true) crates" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run the tests shuffled, once per seed
         env:
@@ -165,6 +177,9 @@ jobs:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - name: Print the commit under test
+        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:

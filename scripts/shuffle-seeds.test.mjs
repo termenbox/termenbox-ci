@@ -41,6 +41,10 @@ test("the command line prints the seeds one per line and fails on a bad one", ()
   const ok = spawnSync("node", [cli, "seeds", "--seed", "5", "--runs", "2", "--salt", ""], { encoding: "utf8" });
   assert.equal(ok.status, 0);
   assert.equal(ok.stdout, "5\n6\n");
+  // the scheduled run passes empty inputs: a salt alone gives three seeds
+  const sched = spawnSync("node", [cli, "seeds", "--seed", "", "--runs", "", "--salt", "49411473688"], { encoding: "utf8" });
+  assert.equal(sched.status, 0);
+  assert.equal(sched.stdout.trim().split("\n").length, 3);
   const bad = spawnSync("node", [cli, "seeds", "--seed", "x", "--runs", "2"], { encoding: "utf8" });
   assert.equal(bad.status, 2);
   const d = mkdtempSync(join(tmpdir(), "shuf-"));
