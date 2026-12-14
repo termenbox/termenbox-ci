@@ -54,10 +54,10 @@ jobs:
       docker_tags: ${{ steps.g.outputs.docker_tags }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@253f3b70790626ad6963ac941c5146c9bc403e93
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -98,7 +98,7 @@ jobs:
       - name: Token for the review repo
         id: reviews
         if: steps.g.outputs.run == 'true'
-        uses: termenbox/termenbox-ci/.github/actions/app-token@253f3b70790626ad6963ac941c5146c9bc403e93
+        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -131,7 +131,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
+        uses: termenbox/termenbox-ci/.github/actions/finish@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: gate-${{ strategy.job-index }}
@@ -185,7 +185,7 @@ jobs:
         id: native
         if: needs.release.result == 'success'
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/app-token@253f3b70790626ad6963ac941c5146c9bc403e93
+        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           app-id: ${{ secrets.DISPATCHER_APP_ID }}
           app-key: ${{ secrets.DISPATCHER_APP_KEY }}

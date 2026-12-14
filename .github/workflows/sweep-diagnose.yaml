@@ -30,9 +30,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           path: source
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -56,7 +56,7 @@ jobs:
           sh scripts/dev.sh --fuzz sh -c "cd packages/server && for t in \$(cargo +$NIGHTLY fuzz list); do echo \"== \$t\"; cargo +$NIGHTLY fuzz run \$t -- -max_total_time=60 || exit 1; done"
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
+        uses: termenbox/termenbox-ci/.github/actions/finish@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: diagnose
