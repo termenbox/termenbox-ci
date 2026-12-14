@@ -1,0 +1,231 @@
+name: CI shuffled
+run-name: "CI shuffled · ${{ inputs.sha || 'the head of develop' }}"
+
+# Once a night the unit tests run in a random order, a few times, to catch a test that only passes in its usual order. It is a probe: it
+# never blocks anything, writes no commit status and is not part of the `ci` result of ci.yaml.
+#
+# What is shuffled, and what is not:
+#   Rust:   the order of the tests inside each test binary (libtest --shuffle). Binaries still run one after the other in cargo's order,
+#           and doc tests are not run here. The tests quarantined for ci.yaml are skipped here too.
+#   Client: the order of the test files and of the tests inside each file (vitest --sequence.shuffle). The quarantine list names Rust
+#           tests only, so nothing is skipped here.
+#   Not shuffled: the browser and real-server scripts (they run on ci.yaml only) and the node tests of scripts.
+#
+# The seeds of the night are printed in the run summary, with counts and nothing else: no test name reaches this public log. To replay a
+# run, start this workflow by hand with `seed` set to the printed seed and `runs` set to 1. A failing test is named only in the private
+# failure issue and in the encrypted results artifact, the same way as in ci.yaml.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Source commit to run on; empty means the head of develop'
+        type: string
+        required: false
+        default: ''
+      seed:
+        description: 'The first seed (a whole number); empty picks one from the run id and prints it'
+        type: string
+        required: false
+        default: ''
+      runs:
+        description: 'How many consecutive seeds to run, 1 to 10 (empty means 3)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# The same cargo env as ci.yaml, so the restored cache key and its fingerprints match.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+concurrency:
+  group: ci-shuffled
+  cancel-in-progress: false
+
+jobs:
+  seeds:
+    name: Seeds of the night
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/shuffle-seeds.mjs
+          sparse-checkout-cone-mode: false
+
+      - id: pick
+        shell: bash
+        env:
+          SEED: ${{ inputs.seed }}
+          RUNS: ${{ inputs.runs }}
+          SALT: ${{ github.run_id }}
+        run: |
+          set -eu
+          list="$(node scripts/shuffle-seeds.mjs seeds --seed "$SEED" --runs "$RUNS" --salt "$SALT" | tr '\n' ' ')"
+          list="${list% }"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          {
+            echo "Seeds: $list"
+            echo "Replay one run: start this workflow with seed set to that seed and runs set to 1."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rust-shuffle:
+    name: Rust (shuffled tests)
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    defaults:
+      run:
+        shell: quiet {0}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        with:
+          sha: ${{ inputs.sha }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - name: Print the commit under test
+        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      # The cache of the blocking Rust job, restored and never written.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-test
+          save-if: 'false'
+
+      - name: Install tmux (end-to-end tests drive real sessions)
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Read the seed script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .ci-shuffle
+          persist-credentials: false
+          sparse-checkout: scripts/shuffle-seeds.mjs
+          sparse-checkout-cone-mode: false
+
+      # Built the usual way so the restored cache serves it; only the steps below set the variable that lets stable libtest shuffle.
+      - name: Build the tests
+        run: cargo test --workspace --lib --bins --tests --no-run
+
+      # Setting the variable can make cargo rebuild; this measures it (a count of crates, no names) before the runs, which then
+      # find the build in place either way.
+      - name: Check that the shuffle variable does not rebuild
+        run: |
+          RUSTC_BOOTSTRAP=1 cargo test --workspace --lib --bins --tests --no-run > "$RUNNER_TEMP/rebuild.out" 2>&1 || true
+          echo "Rebuild with the shuffle variable: $(grep -c '^ *Compiling' "$RUNNER_TEMP/rebuild.out" || true) crates" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the tests shuffled, once per seed
+        env:
+          SEEDS: ${{ needs.seeds.outputs.list }}
+          TERMENBOX_E2E_DOCKER: "1"
+        run: |
+          skip=""
+          if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
+          bad=0
+          for s in $SEEDS; do
+            out="$RUNNER_TEMP/shuffle-$s.out"
+            RUSTC_BOOTSTRAP=1 cargo test --workspace --lib --bins --tests -- -Z unstable-options --shuffle --shuffle-seed "$s" $skip > "$out" 2>&1 || bad=1
+            cat "$out"
+            echo "Rust, seed $s: $(node .ci-shuffle/scripts/shuffle-seeds.mjs counts "$out")" >> "$GITHUB_STEP_SUMMARY"
+          done
+          [ "$bad" = 0 ] || { echo "::error::a shuffled run failed"; exit 1; }
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: rust-shuffle
+          status: ${{ job.status }}
+          results: 'true'
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
+  client-shuffle:
+    name: Client (shuffled unit tests)
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    defaults:
+      run:
+        shell: quiet {0}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        with:
+          sha: ${{ inputs.sha }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - name: Print the commit under test
+        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/pnpm-restore
+
+      - if: hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
+        uses: ./.github/actions/tenon-wasm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Read the seed script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .ci-shuffle
+          persist-credentials: false
+          sparse-checkout: scripts/shuffle-seeds.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Run the unit tests shuffled, once per seed
+        env:
+          SEEDS: ${{ needs.seeds.outputs.list }}
+        run: |
+          bad=0
+          for s in $SEEDS; do
+            out="$RUNNER_TEMP/shuffle-client-$s.out"
+            pnpm --filter termenbox-client exec vitest run --sequence.shuffle --sequence.seed="$s" > "$out" 2>&1 || bad=1
+            cat "$out"
+            echo "Client, seed $s: $(node .ci-shuffle/scripts/shuffle-seeds.mjs counts "$out")" >> "$GITHUB_STEP_SUMMARY"
+          done
+          [ "$bad" = 0 ] || { echo "::error::a shuffled run failed"; exit 1; }
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: client-shuffle
+          status: ${{ job.status }}
+          results: 'true'
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
