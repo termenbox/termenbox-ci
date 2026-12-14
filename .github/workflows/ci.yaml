@@ -590,7 +590,7 @@ jobs:
             ${{ secrets.REPORTER_APP_KEY }}
 
   # The tests in the source's quarantine list. The blocking jobs skip them; this job still runs every one on every pull
-  # request, retries a failure twice (the only place a retry exists) and reports names and counts in the run summary. It is
+  # request, retries a failure twice (the only place a retry exists) and reports counts only in the run summary (this log is public). It is
   # not in the `ci` job's needs and not a required check, so a red here never blocks a merge. A listed test that no
   # longer exists fails the job, so a renamed test cannot leave the list quietly.
   quarantine:
@@ -608,6 +608,11 @@ jobs:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      # The same lint as the blocking job: a malformed entry or a kind this job cannot run fails here, not silently.
+      - name: Check the quarantine list
+        if: hashFiles('scripts/quarantine.mjs') != ''
+        run: node scripts/quarantine.mjs lint
 
       - name: Count the list
         id: list
