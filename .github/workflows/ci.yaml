@@ -11,6 +11,16 @@ on:
         type: string
         required: true
         default: ''
+      repeat-script:
+        description: 'A reproduction: the name of one script under packages/client/e2e/ to run alone; every other job then skips. Empty runs the normal CI'
+        type: string
+        required: false
+        default: ''
+      repeat-count:
+        description: 'How many times the repeat runs the script at once (1 to 20; empty means 1)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -41,6 +51,7 @@ concurrency:
 #   client                                        (typecheck, build, unit tests, bundle gate)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
 #   quarantine                                    (the listed flaky tests, run with retries; never blocks, not in `ci`)
+#   repeat                                        (a manual dispatch with `repeat-script`: one e2e script N times, counts only; no other job runs)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
 #   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
@@ -184,7 +195,7 @@ jobs:
     name: Client (typecheck, build)
     needs: changes
     # Also on a server-only change: the client's unit tests read fixtures the server writes (secure vectors, the status frame).
-    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -311,6 +322,7 @@ jobs:
   # keeps the shared native code from rotting in the meantime.
   native:
     name: Native wrappers (assets, bridge, electron)
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -378,7 +390,7 @@ jobs:
   rust-lint:
     name: Rust (fmt, clippy)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -516,7 +528,7 @@ jobs:
   rust-test:
     name: Rust (tests)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
@@ -596,7 +608,7 @@ jobs:
   quarantine:
     name: Rust (quarantined tests)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     continue-on-error: true
@@ -740,7 +752,7 @@ jobs:
   browser-host:
     name: Device browser host (build and tests)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -809,7 +821,7 @@ jobs:
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, rust-build, pages, tmux, browser-host]
-    if: needs.changes.outputs.smoke != 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -919,7 +931,7 @@ jobs:
   browsers:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
     needs: changes
-    if: needs.changes.outputs.scripted == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.scripted == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1020,7 +1032,7 @@ jobs:
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
     needs: [changes, rust-build, static, pages]
-    if: needs.changes.outputs.smoke != 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1125,12 +1137,119 @@ jobs:
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
+  # A reproduction, not a full run: a manual dispatch with `repeat-script` set runs that one script of the client's e2e
+  # folder `repeat-count` times at once (at most 20) and reports counts only. Every other job skips such a dispatch.
+  # The script name is read from the event file, never from an env or a log line, and the summary holds numbers only.
+  repeat:
+    name: Repeat one script
+    needs: [changes, rust-build, pages, tmux]
+    if: github.event_name == 'workflow_dispatch' && inputs.repeat-script != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@253f3b70790626ad6963ac941c5146c9bc403e93
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@253f3b70790626ad6963ac941c5146c9bc403e93
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/pnpm-restore
+
+      # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tmux-musl-x86_64
+          path: ${{ runner.temp }}/tmux-bin
+
+      - name: Put the bundled tmux first on PATH
+        run: |
+          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
+          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      - name: Check the built pages
+        run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
+
+      - name: Run the script N times at once
+        working-directory: packages/client
+        env:
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+        run: |
+          summary() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          script="$(jq -r '.inputs["repeat-script"] // ""' "$GITHUB_EVENT_PATH")"
+          count="$(jq -r '.inputs["repeat-count"] // ""' "$GITHUB_EVENT_PATH")"
+          case "$count" in ''|*[!0-9]*) count=1 ;; esac
+          [ "$count" -ge 1 ] || count=1
+          [ "$count" -le 20 ] || count=20
+          script="${script%.mjs}"
+          case "$script" in ''|*[!A-Za-z0-9_-]*) summary "Repeat: the script input is not a plain name."; exit 1 ;; esac
+          [ -f "e2e/$script.mjs" ] || { summary "Repeat: no such script."; exit 1; }
+          for i in $(seq 1 "$count"); do
+            d="$RUNNER_TEMP/repeat/$i"
+            mkdir -p "$d/art"
+            ( E2E_ARTIFACTS="$d/art" node "e2e/$script.mjs" > "$d/out.log" 2>&1; echo $? > "$d/rc" ) &
+          done
+          wait
+          pass=0
+          for i in $(seq 1 "$count"); do
+            [ "$(cat "$RUNNER_TEMP/repeat/$i/rc" 2>/dev/null)" = 0 ] && pass=$((pass + 1))
+          done
+          fail=$((count - pass))
+          summary "Repeat: $count runs, $pass passed, $fail failed."
+          [ "$fail" = 0 ] || { echo "::error::repeat: $fail of $count failed"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: e2e-failure-repeat-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repeat
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@253f3b70790626ad6963ac941c5146c9bc403e93
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: repeat-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+
   # The native host mode ships one static musl binary per architecture: no glibc, no OpenSSL,
   # nothing to install. Build both on the native runners and fail if anything is linked dynamically.
   static:
     name: Static binary (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -1256,7 +1375,7 @@ jobs:
   e2e-static:
     name: Browser end-to-end with the static binary
     needs: [changes, static, pages, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -1460,7 +1579,7 @@ jobs:
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
     needs: [changes, static, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1535,7 +1654,7 @@ jobs:
   container-installer:
     name: Container installer
     needs: [changes, static]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -1599,6 +1718,7 @@ jobs:
   # Runs on `pull_request` with the default token only; a fork's token is read-only, so its comment step is allowed to fail.
   security-surface:
     name: Security surface
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1669,7 +1789,7 @@ jobs:
   edition-proofs:
     name: Free binary holds no EE code
     needs: [changes, rust-build]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -1749,6 +1869,7 @@ jobs:
   # Runs for every pull request, whatever it touches, because a new advisory appears without any change here.
   supply-chain:
     name: Supply chain
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1804,6 +1925,7 @@ jobs:
   # (sweep/check-security-jobs.mjs).
   sbom:
     name: SBOM
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1865,6 +1987,7 @@ jobs:
   # names a private finding id or an unpublished advisory id. Runs for every pull request, whatever it touches.
   commit-ids:
     name: Commit ids
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2028,7 +2151,7 @@ jobs:
 
   ci:
     name: CI result
-    if: ${{ always() }}
+    if: ${{ always() && inputs.repeat-script == '' }}
     needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
