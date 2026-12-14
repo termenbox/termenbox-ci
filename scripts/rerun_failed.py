@@ -31,10 +31,12 @@ def failing(kind, text):
     else:
         found = []
         for m in cf.VITEST.finditer(text):
-            first = m.group(1).split(" > ")[0].strip()
+            # `FAIL a.test.ts > suite > case` (a test) or `FAIL a.test.ts [ a.test.ts ]` (a suite that did not load)
+            first = re.split(r" > | \[ ", m.group(1))[0].strip()
             if TEST_FILE.fullmatch(first):
                 found.append(first)
-    return list(dict.fromkeys(found))
+    # a name that starts with `-` would be read as an option by the runner
+    return list(dict.fromkeys(n for n in found if not n.startswith("-")))
 
 
 def outcomes(kind, text):
@@ -42,7 +44,7 @@ def outcomes(kind, text):
     text = cf.ANSI.sub("", text)
     if kind == "cargo":
         passed, failed = cf.parse_results(text)
-        return set(passed), set(failed)
+        return set(passed) - set(failed), set(failed)
     failed = set(failing("vitest", text))
     passed = {m.group(1) for m in cf.R_VITEST.finditer(text)} - failed
     return passed, failed
@@ -69,7 +71,8 @@ def build_report(kind, names, rerun_text, job, sha, run_url, environ):
         if group:
             lines += ["", title + ":"] + [f"- `{cf.short_name(n, 240)}`" for n in group[: cf.MAX_FAILED_LISTED]]
     body = "\n".join(lines)
-    assert len(body) <= cf.COMMENT_LIMIT
+    if len(body) > cf.BODY_BUDGET:
+        body = body[: cf.BODY_BUDGET - 16] + "\n[...cut...]"
     return summary, body
 
 

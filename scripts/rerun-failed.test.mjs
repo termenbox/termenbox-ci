@@ -64,3 +64,24 @@ test("a name holding a secret is left out of the comment; a bad kind writes noth
   assert.match(com, /a::fine/);
   assert.notEqual(call(["names", "--kind", "go", "--log", "/dev/null", "--out", "/dev/null"]).status, 0);
 });
+
+test("a name that starts with a dash is never passed to the runner", () => {
+  assert.deepEqual(names("vitest", "FAIL  --config=x.test.ts > a\nFAIL  src/ok.test.ts > b\n").list, ["src/ok.test.ts"]);
+  assert.deepEqual(names("cargo", "test --exact ... FAILED\ntest a::b ... FAILED\n").list, ["a::b"]);
+});
+
+test("vitest: a suite that did not load is a file to re-run", () => {
+  assert.deepEqual(names("vitest", "FAIL  src/a.test.ts [ src/a.test.ts ]\n").list, ["src/a.test.ts"]);
+});
+
+test("cargo: a name that passed in one binary and failed in another is not flaked", () => {
+  const { sum } = report("cargo", ["shared::t"], "test shared::t ... ok\ntest shared::t ... FAILED\n");
+  assert.match(sum, /0 passed on re-run \(flaked\), 1 failed again/);
+});
+
+test("a very long comment is cut, not refused", () => {
+  const list = Array.from({ length: 20 }, (_, i) => `m::${"x".repeat(230)}${i}`);
+  const { r, com } = report("cargo", list, "");
+  assert.equal(r.status, 0);
+  assert.ok(com.length <= 65536);
+});
