@@ -96,7 +96,7 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
       - name: Print the commit under test
-        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Commit $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -179,7 +179,7 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
       - name: Print the commit under test
-        run: echo "Commit: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Commit $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
