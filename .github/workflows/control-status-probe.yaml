@@ -32,26 +32,28 @@ jobs:
       - name: Read the history of the last run
         # From git, not from the raw host (it caches for minutes and a stale copy would be pushed over a newer one). Only "the
         # branch does not exist yet" starts an empty history; any other failure fails the run and pushes nothing.
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/status" && cd "$RUNNER_TEMP/status"
           git init -q -b status
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           rc=0
-          git ls-remote --exit-code --heads origin status >/dev/null 2>&1 || rc=$?
+          git ls-remote --exit-code --heads origin refs/heads/status >/dev/null 2>&1 || rc=$?
           if [ "$rc" -eq 0 ]; then
-            git -c "http.extraheader=$auth" fetch -q --depth 1 origin status
+            git fetch -q --depth 1 origin status
             git checkout -q FETCH_HEAD -- status.json
             # The same shape rule as the publish job: a history that parses but is not a list of days is damaged too.
             node -e '
               const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-              const ok = h && typeof h === "object" && Array.isArray(h.days) &&
-                h.days.every((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
-                  Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.ok >= 0 && d.ok <= d.total);
+              const pub = process.argv[2] === "publish";
+              const max = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+              const real = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t) && new Date(t + "T00:00:00Z").toISOString().slice(0, 10) === t;
+              const day = (d) => d && typeof d === "object" && Object.keys(d).sort().join() === "date,ok,total" && typeof d.date === "string" &&
+                real(d.date) && d.date <= max && Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.total <= 400 && d.ok >= 0 && d.ok <= d.total;
+              const ok = h && typeof h === "object" && !Array.isArray(h) && Object.keys(h).every((k) => ["updated", "last", "days"].includes(k)) &&
+                Array.isArray(h.days) && h.days.length <= 120 && h.days.every(day) && h.days.every((d, i) => i === 0 || h.days[i - 1].date < d.date) &&
+                (!pub || (h.days.length > 0 && typeof h.last === "boolean" && typeof h.updated === "string" && !Number.isNaN(Date.parse(h.updated))));
               process.exit(ok ? 0 : 1);
-            ' status.json || { echo "the published history is damaged: not overwriting it"; exit 1; }
+            ' status.json read || { echo "the published history is damaged: not overwriting it"; exit 1; }
           elif [ "$rc" -eq 2 ]; then
             echo '{"days":[]}' > status.json
           else
@@ -67,9 +69,11 @@ jobs:
           path: ${{ runner.temp }}/status/status.json
           retention-days: 1
           if-no-files-found: error
+          overwrite: true
   publish:
     name: Publish the history as the status branch
     needs: probe
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -89,14 +93,20 @@ jobs:
         run: |
           set -eu
           f="$RUNNER_TEMP/in/status.json"
+          [ -f "$f" ] && [ ! -L "$f" ] || { echo "no plain status.json handed over"; exit 1; }
           [ "$(wc -c < "$f")" -lt 100000 ] || { echo "history too large"; exit 1; }
           node -e '
             const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            const ok = h && typeof h === "object" && Array.isArray(h.days) && h.days.length > 0 && h.days.length <= 120 &&
-              h.days.every((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
-                Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.ok >= 0 && d.ok <= d.total);
+            const pub = process.argv[2] === "publish";
+            const max = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+            const real = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t) && new Date(t + "T00:00:00Z").toISOString().slice(0, 10) === t;
+            const day = (d) => d && typeof d === "object" && Object.keys(d).sort().join() === "date,ok,total" && typeof d.date === "string" &&
+              real(d.date) && d.date <= max && Number.isInteger(d.ok) && Number.isInteger(d.total) && d.total > 0 && d.total <= 400 && d.ok >= 0 && d.ok <= d.total;
+            const ok = h && typeof h === "object" && !Array.isArray(h) && Object.keys(h).every((k) => ["updated", "last", "days"].includes(k)) &&
+              Array.isArray(h.days) && h.days.length <= 120 && h.days.every(day) && h.days.every((d, i) => i === 0 || h.days[i - 1].date < d.date) &&
+              (!pub || (h.days.length > 0 && typeof h.last === "boolean" && typeof h.updated === "string" && !Number.isNaN(Date.parse(h.updated))));
             process.exit(ok ? 0 : 1);
-          ' "$f" || { echo "the history has the wrong shape: not publishing it"; exit 1; }
+          ' "$f" publish || { echo "the history has the wrong shape: not publishing it"; exit 1; }
           mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
           cp "$f" status.json
           git init -q -b publish
