@@ -91,3 +91,11 @@ test("a re-run with no test line is a build error, never a count of real failure
   assert.match(sum, /^Re-run of the 2 failed tests \(once, report only\): build error, nothing ran\. The job stays red\.\n$/);
   assert.ok(!/failed again/.test(sum + com) && !/a::t/.test(com));
 });
+
+test("the cargo re-run passes --exact once, because libtest rejects it twice and two failed tests would all fail again", () => {
+  const action = readFileSync(new URL("../.github/actions/rerun-failed/action.yml", import.meta.url), "utf8");
+  const line = action.split("\n").find((l) => l.includes("cargo) args=("));
+  assert.ok(line, "the cargo branch builds its argument list");
+  assert.equal((line.split("#")[0].match(/--exact/g) || []).length, 1);
+  assert.ok(!/--exact "\$n"/.test(line), "no --exact per name");
+});

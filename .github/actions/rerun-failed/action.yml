@@ -36,7 +36,7 @@ runs:
         esac
         mapfile -t list < "$names"
         case "$KIND" in
-          cargo) args=(); for n in "${list[@]}"; do args+=(--exact "$n"); done
+          cargo) args=(--exact); for n in "${list[@]}"; do args+=("$n"); done  # libtest takes --exact once, before every name
                  cargo test $CARGO_ARGS --no-fail-fast -- "${args[@]}" > "$out" 2>&1 || true ;;
           vitest) if [ -n "$FILTER" ]; then pnpm --filter "$FILTER" exec vitest run "${list[@]}" > "$out" 2>&1 || true
                   else pnpm exec vitest run "${list[@]}" > "$out" 2>&1 || true; fi ;;
