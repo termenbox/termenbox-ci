@@ -83,10 +83,10 @@ jobs:
       real_matrix: ${{ steps.matrices.outputs.real }}
       static_matrix: ${{ steps.matrices.outputs.static }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
       - if: ${{ !cancelled() }}
-        uses: termenbox/termenbox-ci/.github/actions/post-status@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -95,14 +95,14 @@ jobs:
           state: pending
           description: running
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
       - name: Token to read the pull request's files
         id: files-token
-        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -183,7 +183,7 @@ jobs:
       # Report only: runs the tests that failed once more and says which passed. The job above stays red either way.
       - if: failure()
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           kind: vitest
           status: ${{ job.status }}
@@ -194,7 +194,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: changes-${{ strategy.job-index }}
@@ -216,9 +216,9 @@ jobs:
       fail: ${{ steps.finish.outputs.summary }}
       docs: ${{ steps.docs.outcome }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -320,7 +320,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: client-${{ strategy.job-index }}
@@ -343,9 +343,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -391,7 +391,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: native-${{ strategy.job-index }}
@@ -411,9 +411,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -438,7 +438,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: rust-lint-${{ strategy.job-index }}
@@ -460,9 +460,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -529,7 +529,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: rust-build-${{ strategy.job-index }}
@@ -549,9 +549,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -606,7 +606,7 @@ jobs:
       # Report only: runs the tests that failed once more and says which passed. The job above stays red either way.
       - if: failure()
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@96ae1251a145dad87863c19c9895268b45d0d7d5
         env:
           TERMENBOX_E2E_DOCKER: "1"
         with:
@@ -618,7 +618,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: rust-test-${{ strategy.job-index }}
@@ -642,9 +642,9 @@ jobs:
     timeout-minutes: 40
     continue-on-error: true
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -702,7 +702,7 @@ jobs:
           [ "$result" = passed ] || { echo "::error::quarantine $result"; exit 1; }
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: quarantine-${{ strategy.job-index }}
@@ -725,9 +725,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -765,7 +765,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: pages-${{ strategy.job-index }}
@@ -787,9 +787,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -834,7 +834,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: browser-host
@@ -860,9 +860,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -940,7 +940,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: e2e-${{ strategy.job-index }}
@@ -972,9 +972,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1036,7 +1036,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: browsers-${{ strategy.job-index }}
@@ -1074,10 +1074,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1157,7 +1157,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: browsers-real-${{ strategy.job-index }}
@@ -1181,9 +1181,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1258,7 +1258,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: repeat-${{ strategy.job-index }}
@@ -1284,9 +1284,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1384,7 +1384,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: static-${{ strategy.job-index }}
@@ -1406,9 +1406,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1465,7 +1465,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: e2e-static-${{ strategy.job-index }}
@@ -1499,9 +1499,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1588,7 +1588,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: tmux-${{ strategy.job-index }}
@@ -1615,10 +1615,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1663,7 +1663,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: installer-${{ strategy.job-index }}
@@ -1685,10 +1685,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1723,7 +1723,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: container-installer-${{ strategy.job-index }}
@@ -1751,9 +1751,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1772,7 +1772,7 @@ jobs:
         id: comment-token
         if: github.event.client_payload.event == 'pull_request'
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -1796,7 +1796,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: security-surface-${{ strategy.job-index }}
@@ -1820,9 +1820,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1878,7 +1878,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: edition-proofs-${{ strategy.job-index }}
@@ -1902,9 +1902,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1935,7 +1935,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: supply-chain-${{ strategy.job-index }}
@@ -1958,9 +1958,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1997,7 +1997,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: sbom-${{ strategy.job-index }}
@@ -2018,9 +2018,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -2043,7 +2043,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: commit-ids-${{ strategy.job-index }}
@@ -2071,9 +2071,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -2093,7 +2093,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: cache-prune-${{ strategy.job-index }}
@@ -2119,9 +2119,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -2133,7 +2133,7 @@ jobs:
 
       - name: Token to read the review issues
         id: issues-token
-        uses: termenbox/termenbox-ci/.github/actions/app-token@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -2163,7 +2163,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: media-stale-${{ strategy.job-index }}
@@ -2183,7 +2183,7 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
 
       - name: Fail unless every job succeeded or was rightly skipped
         env:
@@ -2216,7 +2216,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           key: ${{ secrets.LOG_KEY }}
           name: ci-${{ strategy.job-index }}
@@ -2229,7 +2229,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -2253,7 +2253,7 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@1ae5509a2f2230c0cf981e62f6d56bf0b113000d
+        uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
