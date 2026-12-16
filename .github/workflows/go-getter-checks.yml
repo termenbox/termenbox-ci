@@ -33,10 +33,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
 
       - if: ${{ !cancelled() }}
-        uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/post-status@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -45,7 +45,7 @@ jobs:
           state: pending
           description: running
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -59,23 +59,27 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: go-getter-checks-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+
+  # The status is posted by a job that runs no pull request code; it reads the outcome from `needs`.
+  report:
+    name: Report
+    needs: go-getter-checks
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/post-status@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           sha: ${{ github.event.client_payload.sha }}
           context: go-getter
-          state: ${{ job.status == 'success' && 'success' || 'failure' }}
-          description: ${{ steps.finish.outputs.summary || 'go-getter checks' }}
+          state: ${{ needs.go-getter-checks.result == 'success' && 'success' || 'failure' }}
+          description: ${{ needs.go-getter-checks.outputs.fail || 'go-getter checks' }}

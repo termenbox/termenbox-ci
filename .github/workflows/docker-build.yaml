@@ -65,6 +65,7 @@ jobs:
 
   # Decides whether this run builds and what it pushes.
   plan:
+    # no-key-check: names its approval gate only for a manual run; a pull request gets an empty value and holds nothing
     name: Plan the image tags
     needs: approve
     if: ${{ !cancelled() && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
@@ -83,11 +84,11 @@ jobs:
       editions: ${{ steps.p.outputs.editions }}
       matrix: ${{ steps.p.outputs.matrix }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@27bc56c163acd2b8f1820d3a70601533cda2989c
 
       # The whole history: the security review gate below asks whether the commit is on master.
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -142,23 +143,49 @@ jobs:
             echo "tags<<EOF"; for t in $tags; do echo "type=raw,value=$t"; done; echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      # No image tag is pushed unless this step passes, so the build
-      # jobs below (which need this one) never run. It covers a manual run; a pull request pushes
-      # nothing and a release workflow (calling with its tags, after its own gate) is exempt.
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
+        with:
+          name: plan-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
+  # The security review gate. It is a job of its own so that the plan job, which runs the source's tag logic, never holds the
+  # publisher key: the token is minted before the checkout and no source code runs before the gate script does. No image tag
+  # is pushed unless this job passes: the build jobs need it. It covers a manual run; a pull request pushes nothing and a
+  # release workflow (calling with its tags, after its own gate) is exempt.
+  review-gate:
+    # no-key-check: skipped for a pull request (its if:); on a manual run the gate runs master's copy of its scripts, not the checkout's
+    name: Security review gate
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && (github.event.client_payload.event || github.event_name) != 'pull_request' && inputs.tags == '' }}
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'beta' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
+
       - name: Token for the review repo
         id: reviews
-        if: steps.p.outputs.run == 'true' && (github.event.client_payload.event || github.event_name) != 'pull_request' && inputs.tags == ''
-        uses: termenbox/termenbox-ci/.github/actions/app-token@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
           repository: termenbox/termenbox-security
           permissions: '{"issues":"read"}'
 
+      # The whole history: the gate asks whether the commit is on master.
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+        with:
+          sha: ${{ needs.plan.outputs.sha }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          depth: 0
+          fetch: master
+
       - name: Security review gate
-        if: steps.p.outputs.run == 'true' && (github.event.client_payload.event || github.event_name) != 'pull_request' && inputs.tags == ''
         env:
-          SHA: ${{ steps.p.outputs.sha }}
+          SHA: ${{ needs.plan.outputs.sha }}
           GH_TOKEN: ${{ steps.reviews.outputs.token }}
         run: |
           # Rule 1: the gate runs from master's copy of its script and the scripts it runs, not from the commit's checkout.
@@ -170,29 +197,16 @@ jobs:
           done
           node "$gate/check-security-review.mjs" "$SHA"
 
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
-        with:
-          key: ${{ secrets.LOG_KEY }}
-          name: plan-${{ strategy.job-index }}
-          status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.PUBLISHER_APP_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
-
   # One native runner per architecture: no QEMU, so the Rust build runs at full speed. Build cache lives in GHCR, one per channel and architecture (a channel never reads a cache another one writes)
   # (the Actions cache has a 10 GB per-repository cap that two architectures' layers were filling).
   # A pull request builds amd64 only: it pushes nothing, and the arm64 build would only repeat the same compile.
   build:
+    # no-key-check: plan sets channel to an empty value for a pull request, so nothing is handed to the source build
     name: Build ${{ matrix.edition }} ${{ matrix.arch }}
-    needs: plan
+    needs: [plan, review-gate]
     # !cancelled() because the approve job above is skipped for a call from a release run, and a skipped ancestor
     # would otherwise skip this job too.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.review-gate.result == 'success' || needs.review-gate.result == 'skipped') && needs.plan.outputs.run == 'true' }}
     strategy:
       fail-fast: true
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -207,9 +221,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -269,17 +283,10 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: build-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.GHCR_TOKEN }}
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # Joins the two single-architecture images into the multi-architecture tags users pull.
   manifest:
@@ -300,7 +307,7 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -329,23 +336,16 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@96ae1251a145dad87863c19c9895268b45d0d7d5
+        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: manifest-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.GHCR_TOKEN }}
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The commit status `image` of a pull request or a push (scripts/land.sh requires it with `ci` and `go-getter`). A run
   # whose plan decides to build nothing reports success with that said, so a change with no image is not refused.
   status:
     name: Post the image status
-    needs: [plan, build, manifest]
+    needs: [plan, review-gate, build, manifest]
     if: ${{ always() && github.event_name == 'repository_dispatch' && (github.event.client_payload.event == 'pull_request' || github.event.client_payload.event == 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -355,10 +355,11 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           RUN: ${{ needs.plan.outputs.run }}
+          GATE: ${{ needs.review-gate.result }}
           BUILD: ${{ needs.build.result }}
           MANIFEST: ${{ needs.manifest.result }}
         run: |
-          if [ "$PLAN" != success ] || [ "$BUILD" = failure ] || [ "$BUILD" = cancelled ] || [ "$MANIFEST" = failure ] || [ "$MANIFEST" = cancelled ]; then
+          if [ "$PLAN" != success ] || [ "$GATE" = failure ] || [ "$GATE" = cancelled ] || [ "$BUILD" = failure ] || [ "$BUILD" = cancelled ] || [ "$MANIFEST" = failure ] || [ "$MANIFEST" = cancelled ]; then
             state=failure; desc="image build failed"
           elif [ "$RUN" != true ]; then
             state=success; desc="no image for this change"
@@ -367,7 +368,7 @@ jobs:
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
-      - uses: termenbox/termenbox-ci/.github/actions/post-status@96ae1251a145dad87863c19c9895268b45d0d7d5
+      - uses: termenbox/termenbox-ci/.github/actions/post-status@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}

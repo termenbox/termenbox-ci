@@ -37,6 +37,8 @@ jobs:
           if grep -rnE 'remote: true|extraheader' .github/workflows .github/actions | grep -v 'unset-all' | grep -v ' -c '; then echo 'a credential in .git/config'; exit 1; fi
       - name: Comments name nothing internal
         run: node scripts/check-public-comments.mjs
+      - name: No key after pull request code in a job
+        run: node scripts/check-no-key-after-pr-code.mjs
       - name: One approval per run
         run: node scripts/check-approval-jobs.mjs
       - name: Registry build caches carry the release channel

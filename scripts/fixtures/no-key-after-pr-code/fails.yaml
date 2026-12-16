@@ -1,0 +1,17 @@
+name: fixture
+on:
+  repository_dispatch:
+    types: [source-pushed]
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@0000000000000000000000000000000000000000
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+      - run: pnpm install && pnpm test
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/post-status@0000000000000000000000000000000000000000
+        with:
+          app-key: ${{ secrets.REPORTER_APP_KEY }}

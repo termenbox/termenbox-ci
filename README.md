@@ -31,7 +31,8 @@ commit is not on `main`.
 A job that runs a pull request's code holds no key after its checkout step: the checkout token is read-only and minted before the
 code, and the job's log is sealed by `.github/actions/seal` with the public key `.github/keys/log-seal.pub.pem` (until that file holds a
 key, the log is not kept). Statuses and the failure report belong to jobs that run none of that code (`report`, `ci`), which read
-`needs.<job>.result`; the `ci` job opens the sealed logs with the private half (secret `LOG_OPEN_KEY`).
+`needs.<job>.result`; the `ci` job opens the sealed logs with the private half (secret `LOG_OPEN_KEY`). `scripts/check-no-key-after-pr-code.mjs`
+fails a workflow that breaks this, and `repo-checks` runs it.
 
 ## Questions and problems
 
