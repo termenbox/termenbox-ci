@@ -1,6 +1,6 @@
 name: Dev report
 
-# A PDF of what was done, sent to Telegram: every day for the last 24 hours, every Sunday for the last 7 days (the Sunday one
+# A PDF of what was done, sent to Telegram: every day for the last 24 hours, every Sunday for the last 7 days, windows ending at 20:00 UTC (the Sunday one
 # adds the quality and delivery pages).
 # The numbers come from git and the pull requests and issues of the source repo (scripts/weekly-stats.mjs there); the PDF is
 # drawn by scripts/weekly-report-pdf.py and sent by scripts/telegram-send.sh. The PDF names pull requests, so it is never
@@ -9,8 +9,8 @@ name: Dev report
 # and TELEGRAM_THREAD_ID only for a group topic.
 on:
   schedule:
-    - cron: '0 20 * * *'
-    - cron: '0 20 * * 0'
+    - cron: '17 20 * * *'
+    - cron: '17 20 * * 0'
   workflow_dispatch:
     inputs:
       mode:
@@ -85,7 +85,9 @@ jobs:
           UNTIL_IN: ${{ inputs.until }}
         run: |
           mode="$MODE_IN"
-          case "$SCHEDULE" in '0 20 * * 0') mode=weekly ;; '0 20 * * *') mode=daily ;; esac
+          case "$SCHEDULE" in '17 20 * * 0') mode=weekly ;; '17 20 * * *') mode=daily ;; esac
+          # a late start must not move the window: the end is the hour of the slot, so two runs never overlap and never leave a gap
+          if [ -n "$SCHEDULE" ] && [ -z "$UNTIL_IN" ]; then UNTIL_IN=$(date -u +%Y-%m-%dT%H:00:00Z); fi
           case "$mode" in daily|weekly) ;; *) echo "mode must be daily or weekly"; exit 1 ;; esac
           args="--$mode"
           if [ -n "$UNTIL_IN" ]; then
