@@ -1,0 +1,129 @@
+name: Dev report
+
+# A PDF of what was done, sent to Telegram: every day for the last 24 hours, every Sunday for the last 7 days (the Sunday one
+# adds the quality and delivery pages).
+# The numbers come from git and the pull requests and issues of the source repo (scripts/weekly-stats.mjs there); the PDF is
+# drawn by scripts/weekly-report-pdf.py and sent by scripts/telegram-send.sh. The PDF names pull requests, so it is never
+# uploaded as an artifact or written to a summary of this public repo: its only way out is the Telegram message.
+# Secrets of the `reports` environment: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (a personal chat, a group or a channel),
+# and TELEGRAM_THREAD_ID only for a group topic.
+on:
+  schedule:
+    - cron: '0 20 * * *'
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'daily is the last 24 hours, weekly the last 7 days'
+        type: choice
+        options: [daily, weekly]
+        default: daily
+      until:
+        description: 'End of the window, ISO time in UTC (empty: now)'
+        type: string
+        default: ''
+      send:
+        description: 'false builds the PDF and checks it, and sends nothing'
+        type: choice
+        options: ['true', 'false']
+        default: 'true'
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: quiet {0}
+
+concurrency:
+  group: dev-report-${{ github.event.schedule || inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Build and send the dev report
+    environment: reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          depth: '0'
+          fetch: develop
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - id: read-token
+        name: Token to read the pull requests, issues and tags
+        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","issues":"read","pull_requests":"read"}'
+
+      - name: Fetch the release tags
+        env:
+          READ_TOKEN: ${{ steps.read-token.outputs.token }}
+        run: |
+          git -c credential.helper= -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)" fetch -q --tags origin
+
+      - name: Read the window
+        env:
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+          CI_GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+          MODE_IN: ${{ inputs.mode }}
+          UNTIL_IN: ${{ inputs.until }}
+        run: |
+          mode="$MODE_IN"
+          case "$SCHEDULE" in '0 20 * * 0') mode=weekly ;; '0 20 * * *') mode=daily ;; esac
+          case "$mode" in daily|weekly) ;; *) echo "mode must be daily or weekly"; exit 1 ;; esac
+          args="--$mode"
+          if [ -n "$UNTIL_IN" ]; then
+            case "$UNTIL_IN" in *[!0-9TZ:.+-]*) echo "until must be an ISO time"; exit 1 ;; esac
+            args="$args --until $UNTIL_IN"
+          fi
+          node scripts/weekly-stats.mjs $args --out "$RUNNER_TEMP/stats.json"
+          echo "mode=$mode" >> "$GITHUB_ENV"
+
+      - name: Draw the PDF
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet reportlab==4.2.5
+          day=$(date -u +%Y-%m-%d)
+          echo "PDF=$RUNNER_TEMP/termenbox-$mode-$day.pdf" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/venv/bin/python" scripts/weekly-report-pdf.py "$RUNNER_TEMP/stats.json" "$RUNNER_TEMP/termenbox-$mode-$day.pdf"
+
+      - name: Send it to Telegram
+        if: ${{ github.event_name == 'schedule' || inputs.send == 'true' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+        run: |
+          caption=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).caption' "$RUNNER_TEMP/stats.json")
+          sh scripts/telegram-send.sh "$PDF" "$caption"
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: dev-report-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+            ${{ secrets.TELEGRAM_BOT_TOKEN }}
+            ${{ secrets.TELEGRAM_CHAT_ID }}
