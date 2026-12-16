@@ -1,0 +1,91 @@
+name: Dev digest
+
+# A daily digest (the last 24 hours against the 7-day average, plus what needs a look) and, on Mondays, the weekly report of the
+# last full week, both from scripts/daily-stats.mjs and scripts/weekly-stats.mjs of the source repo. The text goes to one Telegram
+# chat. It names counts, PR numbers and titles of a private repo, so it is never printed: the job log holds status words only.
+on:
+  schedule:
+    - cron: '30 5 * * *'
+    - cron: '45 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 'Which digest to send'
+        type: choice
+        options: [daily, weekly]
+        default: daily
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: quiet {0}
+
+concurrency:
+  group: dev-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    name: Digest to Telegram
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          depth: '0'
+          fetch: develop
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - id: read-token
+        name: Token to read pull requests of the source repo
+        uses: termenbox/termenbox-ci/.github/actions/app-token@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"pull_requests":"read","statuses":"read","contents":"read"}'
+
+      - name: Build the digest and send it
+        env:
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+          GH_REPO: termenbox/termenbox-source
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KIND: ${{ inputs.kind || (github.event.schedule == '45 5 * * 1' && 'weekly' || 'daily') }}
+        run: |
+          case "$KIND" in daily) script=scripts/daily-stats.mjs ;; weekly) script=scripts/weekly-stats.mjs ;; *) echo "bad kind"; exit 1 ;; esac
+          node "$script" > "$RUNNER_TEMP/digest.txt" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
+          [ -s "$RUNNER_TEMP/digest.txt" ] || { echo "digest is empty"; exit 1; }
+          # Telegram HTML mode: escape the three characters it treats as markup, then wrap in <pre>
+          text=$(head -c 3800 "$RUNNER_TEMP/digest.txt" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 \
+            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=<pre>${text}</pre>" 2>/dev/null) || code=curl-failed
+          echo "telegram answered $code"
+          [ "$code" = 200 ] || exit 1
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/finish@8a830ae40dc43ed9db9c18a5bc7d30c965eab7c1
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: digest-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+            ${{ secrets.TELEGRAM_BOT_TOKEN }}
+            ${{ secrets.TELEGRAM_CHAT_ID }}
