@@ -21,7 +21,7 @@ jobs:
     steps:
       - id: rt-src
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@c10a8d07c18ed83d2263be0a044e2a6ddae5bd6d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@96ae1251a145dad87863c19c9895268b45d0d7d5
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
