@@ -336,10 +336,17 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
         with:
+          key: ${{ secrets.LOG_KEY }}
           name: manifest-${{ strategy.job-index }}
           status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.GHCR_TOKEN }}
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
 
   # The commit status `image` of a pull request or a push (scripts/land.sh requires it with `ci` and `go-getter`). A run
   # whose plan decides to build nothing reports success with that said, so a change with no image is not refused.
