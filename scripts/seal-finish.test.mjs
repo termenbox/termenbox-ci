@@ -105,20 +105,25 @@ exit 0
   assert.equal(existsSync(join(runner, "open.key")), false, "the private key is removed");
 });
 
-test("a sealed log opened with the wrong private key posts nothing", () => {
+test("a sealed log opened with the wrong private key posts nothing; the right key posts it", () => {
   const t = tree("wrong", readFileSync(pub, "utf8"));
-  const runner = join(tmp, "r-wrong");
-  mkdirSync(join(runner, "sealed"), { recursive: true });
-  const r0 = join(tmp, "s-wrong");
-  seal(t, r0, "error: x\n", false);
-  cpSync(join(r0, "sealed"), join(runner, "sealed/job-0-log-sealed"), { recursive: true });
   const other = join(tmp, "other.pem");
-  spawnSync("openssl", ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", other]);
-  const bin = join(tmp, "bin"), posted = join(tmp, "posted-wrong.txt");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" >> "${posted}"; shift; done\nexit 0\n`);
-  const r = sh(stepScript("finish", "sealed-post"), { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runner, GITHUB_ACTION_PATH: join(t, ".github/actions/finish"), OPEN_KEY: readFileSync(other, "utf8"), LOG_KEY: "k", NEEDS: JSON.stringify({ job: { result: "failure" } }), SHA: "a".repeat(40), RUN_URL: "u", GH_TOKEN: "d", APP_ID: "", APP_KEY: "", GH_REPO: "x/y", SCRUB_SECRETS: "" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(existsSync(posted), false);
+  assert.equal(spawnSync("openssl", ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", other]).status, 0);
+  const bin = join(tmp, "bin-wrong"); mkdirSync(bin, { recursive: true });
+  const run = (tag, key) => {
+    const runner = join(tmp, "r-wrong-" + tag), posted = join(tmp, "posted-" + tag + ".txt");
+    mkdirSync(join(runner, "sealed"), { recursive: true });
+    const r0 = join(tmp, "s-wrong-" + tag);
+    assert.equal(seal(t, r0, "error: x\n", false).status, 0);
+    cpSync(join(r0, "sealed"), join(runner, "sealed/job-0-log-sealed"), { recursive: true });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in\n  "issue list") echo 5 ;;\n  "issue comment") while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" >> "${posted}"; shift; done ;;\nesac\nexit 0\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const r = sh(stepScript("finish", "sealed-post"), { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runner, GITHUB_ACTION_PATH: join(t, ".github/actions/finish"), OPEN_KEY: readFileSync(key, "utf8"), LOG_KEY: "k", NEEDS: JSON.stringify({ job: { result: "failure" } }), SHA: "a".repeat(40), RUN_URL: "u", GH_TOKEN: "d", APP_ID: "", APP_KEY: "", GH_REPO: "x/y", SCRUB_SECRETS: "" });
+    assert.equal(r.status, 0, r.stderr);
+    return existsSync(posted) ? readFileSync(posted, "utf8") : "";
+  };
+  assert.match(run("right", priv), /error: x/, "the right key opens it and posts");
+  assert.equal(run("other", other), "", "the wrong key posts nothing");
 });
 
 test("the sealed logs are downloaded on a green run too, so a test job's results are posted", () => {

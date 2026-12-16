@@ -145,7 +145,7 @@ runs:
         for s in "$d"/*-log-sealed; do
           [ -f "$s/key.enc" ] || continue
           stem="$(basename "$s" -log-sealed)"; job="$(printf '%s' "$stem" | sed -E 's/-[0-9]+$//')"
-          result="$(printf '%s' "$NEEDS" | JOB="$job" python3 -c 'import json,os,sys; print(json.load(sys.stdin).get(os.environ["JOB"],{}).get("result",""))' 2>/dev/null)"
+          result="$(printf '%s' "$NEEDS" | JOB="$job" python3 -c 'import json,os,sys; print(json.load(sys.stdin).get(os.environ["JOB"],{}).get("result",""))' 2>/dev/null)" || result=""
           # A failed job gets its failure comment; a job that ran tests (the seal's `results` marker) gets its results comment on
           # success or failure. Anything else is not opened.
           want=""; [ "$result" = failure ] && want=fail
