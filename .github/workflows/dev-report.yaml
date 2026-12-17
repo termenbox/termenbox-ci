@@ -1,9 +1,9 @@
 name: Dev report
 
-# A PDF of what was done, sent to Telegram: every day for the last 24 hours, every Sunday for the last 7 days, windows ending at 20:00 UTC (the Sunday one
-# adds the quality and delivery pages).
-# The numbers come from git and the pull requests and issues of the source repo (scripts/weekly-stats.mjs there); the PDF is
-# drawn by scripts/weekly-report-pdf.py and sent by scripts/telegram-send.sh. The PDF names pull requests, so it is never
+# A PDF of what was done, sent to Telegram: every day the daily digest of the last 24 hours (scripts/daily-stats.mjs and daily-report-pdf.py of the
+# source repo), every Sunday the weekly report of the last 7 days with the quality and delivery pages (weekly-stats.mjs and weekly-report-pdf.py);
+# windows end at 20:00 UTC. The numbers come from git, the pull requests and issues of the source repo and the ci status of its commits;
+# the PDF is sent by scripts/telegram-send.sh. The PDF names pull requests, so it is never
 # uploaded as an artifact or written to a summary of this public repo: its only way out is the Telegram message.
 # Secrets of the `reports` environment: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (a personal chat, a group or a channel),
 # and TELEGRAM_THREAD_ID only for a group topic.
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'daily is the last 24 hours, weekly the last 7 days'
+        description: 'daily is the digest of the last 24 hours, weekly the report of the last 7 days'
         type: choice
         options: [daily, weekly]
         default: daily
@@ -68,7 +68,7 @@ jobs:
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          permissions: '{"contents":"read","issues":"read","pull_requests":"read"}'
+          permissions: '{"contents":"read","issues":"read","pull_requests":"read","statuses":"read"}'
 
       - name: Fetch the release tags
         env:
@@ -89,12 +89,15 @@ jobs:
           # a late start must not move the window: the end is the hour of the slot, so two runs never overlap and never leave a gap
           if [ -n "$SCHEDULE" ] && [ -z "$UNTIL_IN" ]; then UNTIL_IN=$(date -u +%Y-%m-%dT%H:00:00Z); fi
           case "$mode" in daily|weekly) ;; *) echo "mode must be daily or weekly"; exit 1 ;; esac
-          args="--$mode"
+          args=""
           if [ -n "$UNTIL_IN" ]; then
             case "$UNTIL_IN" in *[!0-9TZ:.+-]*) echo "until must be an ISO time"; exit 1 ;; esac
-            args="$args --until $UNTIL_IN"
+            args="--until $UNTIL_IN"
           fi
-          node scripts/weekly-stats.mjs $args --out "$RUNNER_TEMP/stats.json"
+          case "$mode" in
+            daily) node scripts/daily-stats.mjs $args --out "$RUNNER_TEMP/stats.json" ;;
+            weekly) node scripts/weekly-stats.mjs --weekly $args --out "$RUNNER_TEMP/stats.json" ;;
+          esac
           echo "mode=$mode" >> "$GITHUB_ENV"
 
       - name: Draw the PDF
@@ -103,7 +106,9 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet reportlab==4.2.5
           day=$(date -u +%Y-%m-%d)
           echo "PDF=$RUNNER_TEMP/termenbox-$mode-$day.pdf" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/venv/bin/python" scripts/weekly-report-pdf.py "$RUNNER_TEMP/stats.json" "$RUNNER_TEMP/termenbox-$mode-$day.pdf"
+          draw=scripts/weekly-report-pdf.py
+          if [ "$mode" = daily ]; then draw=scripts/daily-report-pdf.py; fi
+          "$RUNNER_TEMP/venv/bin/python" "$draw" "$RUNNER_TEMP/stats.json" "$RUNNER_TEMP/termenbox-$mode-$day.pdf"
 
       - name: Send it to Telegram
         if: ${{ github.event_name == 'schedule' || inputs.send == 'true' }}
