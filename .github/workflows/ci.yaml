@@ -54,8 +54,8 @@ concurrency:
 #   repeat                                        (a manual dispatch with `repeat-script`: one e2e script N times, counts only; no other job runs)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
-#   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
-#   static (x86_64, aarch64) -> e2e-static (+ pages, tmux), installer (+ tmux)
+#   e2e, browsers-real        needs rust-build, pages (real server binary); e2e also browser-host (the device browser host binary)
+#   static (x86_64, aarch64) -> e2e-static (+ pages), installer
 #   ci                                            (single result for branch protection)
 
 jobs:
@@ -592,11 +592,6 @@ jobs:
           shared-key: rust-test
           save-if: ${{ github.event.client_payload.event == 'push' }}
 
-      - name: Install tmux (end-to-end tests drive real sessions)
-        run: sudo apt-get update && sudo apt-get install -y tmux
-
-      # Tests parked in the source's quarantine list are skipped here and run by the `quarantine` job. The list is a queue:
-      # an entry needs an issue and a date, and one older than 30 days fails this step. A ref without the reader skips both.
       - name: Check the quarantine list
         if: hashFiles('scripts/quarantine.mjs') != ''
         run: node scripts/quarantine.mjs lint
@@ -691,10 +686,6 @@ jobs:
         with:
           shared-key: rust-test
           save-if: 'false'
-
-      - name: Install tmux (end-to-end tests drive real sessions)
-        if: steps.list.outputs.count != '0'
-        run: sudo apt-get update && sudo apt-get install -y tmux
 
       - name: Run the quarantined tests (up to 3 attempts)
         if: steps.list.outputs.count != '0'
@@ -850,7 +841,7 @@ jobs:
   # add a number to `shard`.
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [changes, rust-build, pages, tmux, browser-host]
+    needs: [changes, rust-build, pages, browser-host]
     if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -883,19 +874,6 @@ jobs:
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
       - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: ${{ runner.temp }}/tmux-bin
-
-      # The tmux the product bundles (and users run), not the distribution's: the browser scripts drive real sessions with it.
-      - name: Put the bundled tmux first on PATH
-        shell: bash
-        run: |
-          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
-          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/tmux-bin/tmux" -V
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1157,7 +1135,7 @@ jobs:
   # The script name is read from the event file, never from an env or a log line, and the summary holds numbers only.
   repeat:
     name: Repeat one script
-    needs: [changes, rust-build, pages, tmux]
+    needs: [changes, rust-build, pages]
     if: github.event_name == 'workflow_dispatch' && inputs.repeat-script != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1184,16 +1162,6 @@ jobs:
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
       - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: ${{ runner.temp }}/tmux-bin
-
-      - name: Put the bundled tmux first on PATH
-        run: |
-          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
-          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1370,7 +1338,7 @@ jobs:
   # directory announce) cannot reach a release unnoticed.
   e2e-static:
     name: Browser end-to-end with the static binary
-    needs: [changes, static, pages, tmux]
+    needs: [changes, static, pages]
     if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1402,19 +1370,6 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: tmux-musl-x86_64
-          path: ${{ runner.temp }}/tmux-bin
-
-      # The tmux the product bundles (and users run), not the distribution's: the browser scripts drive real sessions with it.
-      - name: Put the bundled tmux first on PATH
-        shell: bash
-        run: |
-          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
-          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/tmux-bin/tmux" -V
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
           name: termenbox-server-musl-x86_64
           path: bin
 
@@ -1441,128 +1396,12 @@ jobs:
           name: e2e-static-${{ strategy.job-index }}
           status: ${{ job.status }}
 
-  # The bundled tmux, built from the pinned sources and put through its gate (static, runs with an
-  # empty PATH and no terminfo, drives a session in control mode). The installer job installs this very binary.
-  #
-  # The build does not depend on the version or the commit, only on the pinned sources in build-tmux.sh, so it is cached
-  # by the hash of that script: a hit skips the toolchain install and the build, and the gate runs either way.
-  # Both architectures are built here because the releases ship both and restore exactly these entries (a release run
-  # only reads them). Only the x86_64 binary is uploaded as an artifact, as before; the installer job uses that one.
-  # The cache is written by pushes only, after the gate has passed. Keep every input of the build inside build-tmux.sh
-  # (or add the other files to the hash below), or a change to them will not rebuild.
-  tmux:
-    name: Bundled tmux (static, ${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        # The legs of the static binary (a pull request skips aarch64: its tmux is a cache hit nobody downloads there).
-        include: ${{ fromJSON(needs.changes.outputs.static_matrix) }}
-    outputs:
-      fail: ${{ steps.finish.outputs.summary }}
-    steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
-
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
-        with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-
-      - name: Restore the tmux build
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: tmux-${{ matrix.arch }}-${{ hashFiles('.github/scripts/build-tmux.sh') }}
-
-      - name: Name the apt cache
-        if: steps.cache.outputs.cache-hit != 'true'
-        id: apt-key
-        run: echo "key=apt-tmux-${{ matrix.arch }}-${ImageVersion:-0}-musl-tools-bison" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the apt packages
-        if: steps.cache.outputs.cache-hit != 'true'
-        id: apt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/apt-debs
-          key: ${{ steps.apt-key.outputs.key }}
-
-      - name: Install the musl toolchain
-        id: apt-install
-        if: (steps.cache.outputs.cache-hit != 'true') && steps.apt.outputs.cache-hit != 'true'
-        run: |
-          # The packages come from the cache when it has them, so a run does not depend on the Ubuntu mirrors; a
-          # miss installs them (retrying a mirror that does not answer) and keeps the downloaded .deb files.
-          ok=0
-          for wait in 0 10 30; do
-            sleep "$wait"
-            if sudo apt-get update && sudo apt-get install -y musl-tools bison; then ok=1; break; fi
-            # No Ubuntu host answered (the whole ubuntu.com zone can be down): take the next try from a mirror under
-            # another name. apt still checks the signed Release files, so the host adds no trust.
-            base=https://mirror.us.leaseweb.net/ubuntu/
-            [ "$(dpkg --print-architecture)" = amd64 ] || base=https://mirror.us.leaseweb.net/ubuntu-ports/
-            sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://[a-z0-9.-]*ubuntu\.com/ubuntu(-ports)?/)#$base#g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-          done
-          [ "$ok" = 1 ]
-          mkdir -p ~/apt-debs
-          if ls /var/cache/apt/archives/*.deb >/dev/null 2>&1; then
-            cp /var/cache/apt/archives/*.deb ~/apt-debs/
-            echo "saved=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install the cached apt packages
-        if: (steps.cache.outputs.cache-hit != 'true') && steps.apt.outputs.cache-hit == 'true'
-        run: sudo dpkg -i ~/apt-debs/*.deb
-
-      - name: Save the apt packages
-        if: github.event.client_payload.event == 'push' && steps.apt-install.outputs.saved == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/apt-debs
-          key: ${{ steps.apt-key.outputs.key }}
-
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: .github/scripts/build-tmux.sh tmux-out
-
-      - name: Gate
-        run: .github/scripts/check-tmux.sh tmux-out/tmux
-
-      - name: Save the tmux build
-        if: github.event.client_payload.event == 'push' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.arch == 'x86_64'
-        with:
-          name: tmux-musl-x86_64
-          path: |
-            tmux-out/tmux
-            tmux-out/tmux-COPYING
-            tmux-out/tmux-libevent-LICENSE
-            tmux-out/tmux-ncurses-COPYING
-          retention-days: 1
-
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/seal@27bc56c163acd2b8f1820d3a70601533cda2989c
-        with:
-          name: tmux-${{ strategy.job-index }}
-          status: ${{ job.status }}
 
   # The native installer run for real: a machine with systemd, a release signed with a throwaway
   # key, then install, install again, a refused tampered release, and a revert that restores the machine.
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
-    needs: [changes, static, tmux]
+    needs: [changes, static]
     if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1588,14 +1427,9 @@ jobs:
           name: termenbox-server-musl-x86_64
           path: release
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: tmux-dist
-
-      - name: Make signed test releases (0.1.0, a newer one, a broken one, a frozen one), each with the bundled tmux
+      - name: Make signed test releases (0.1.0, a newer one, a broken one, a frozen one); the install ships no tmux (decision 0374)
         # The EE build, when this branch has one, is the other edition release2 offers the switch scenario.
-        run: .github/scripts/make-test-releases.sh release/termenbox-server work tmux-dist $([ -f release/termenbox-server-ee ] && echo release/termenbox-server-ee)
+        run: .github/scripts/make-test-releases.sh release/termenbox-server work "" $([ -f release/termenbox-server-ee ] && echo release/termenbox-server-ee)
 
       - name: Start a machine with systemd
         run: |
@@ -2065,7 +1899,7 @@ jobs:
             .github/scripts/prune-caches.sh "v0-rust-$g-" 1
           done
           .github/scripts/prune-caches.sh server-bin-ci- 2
-          for g in static-x86_64 static-aarch64 tmux-x86_64 tmux-aarch64; do
+          for g in static-x86_64 static-aarch64; do
             .github/scripts/prune-caches.sh "apt-$g-" 1
           done
           .github/scripts/prune-caches.sh node-cache- 2
@@ -2146,7 +1980,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() && inputs.repeat-script == '' }}
-    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
