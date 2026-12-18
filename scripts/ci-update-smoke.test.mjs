@@ -34,7 +34,7 @@ function shape(over = {}, paths = ["packages/client/src/a.ts"]) {
 S=${join(dir, "s.json")}
 url=$2
 case "$url" in
-  *"/commits/${BEFORE}/status"*) [ "$(jq -r .status "$S")" = fail ] && exit 1; echo "$(jq -r '.status' "$S")" ;;
+  *"/commits/${BEFORE}/status"*) [ "$(jq -r .status "$S")" = fail ] && exit 1; echo "$(jq -r '.status' "$S") $(jq -r '.desc // "ci result"' "$S")" ;;
   *"/commits/${SHA}"*) jq -r '.parents | join(" ")' "$S" ;;
   *"/compare/${P2}...${BASE}"*) jq -r .onBase "$S" ;;
   *"/compare/${BEFORE}...${SHA}"*) jq .head "$S" ;;
@@ -44,7 +44,7 @@ esac
 `);
   chmodSync(join(dir, "gh"), 0o755);
   const env = { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: join(dir, "out"), SHA, BEFORE, BASE };
-  const stdout = execFileSync("bash", ["-c", run], { cwd: dir, env, encoding: "utf8" });
+  const stdout = execFileSync("bash", ["-e", "-c", run], { cwd: dir, env, encoding: "utf8" });
   const out = readFileSync(join(dir, "out"), "utf8");
   return { smoke: /update_smoke=true/.test(out), stdout };
 }
@@ -55,6 +55,9 @@ assert.equal(shape().smoke, true, "a disjoint update runs the smoke set");
 assert.match(shape().stdout, /none shared/);
 full(shape({ status: "failure" }), "a red previous head");
 full(shape({ status: "fail" }), "a failed status lookup");
+full(shape({ desc: "update-smoke: ci result" }), "a previous head that ran update-smoke only");
+full(shape({ base: files("rust-toolchain.toml"), head: files("rust-toolchain.toml") }), "a root file");
+full(shape({ head: { files: null }, base: files("packages/server/x.rs") }), "a missing file list");
 full(shape({ parents: [P2] }), "one parent is not a merge");
 full(shape({ parents: [P2, BEFORE] }), "the base is not the second parent");
 full(shape({ parents: [BEFORE, P2, h("e")] }), "an octopus merge");

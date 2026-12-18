@@ -131,28 +131,31 @@ jobs:
           R=repos/termenbox/termenbox-source
           no() { echo "full run: $1"; echo "update_smoke=false" >> "$GITHUB_OUTPUT"; exit 0; }
           for v in "$SHA" "$BEFORE" "$BASE"; do case "$v" in *[!0-9a-f]* | "") no "bad sha" ;; esac; done
-          prev=$(gh api "$R/commits/$BEFORE/status" --jq '[.statuses[] | select(.context == "ci")] | first | .state // ""') || no "no status of the previous head"
-          [ "$prev" = success ] || no "the previous head's ci was not green"
+          prev=$(gh api "$R/commits/$BEFORE/status" --jq '[.statuses[] | select(.context == "ci")] | first | (.state // "") + " " + (.description // "")') || no "no status of the previous head"
+          case "$prev" in "success update-smoke"*) no "the previous head ran update-smoke only" ;; "success "*) ;; *) no "the previous head's ci was not green" ;; esac
           parents=$(gh api "$R/commits/$SHA" --jq '[.parents[].sha] | join(" ")') || no "no head commit"
           set -- $parents
           [ "$#" = 2 ] && [ "$1" = "$BEFORE" ] || no "not a merge into the previous head"
           p2=$2
           # the second parent is the base, or a commit on it
           gh api "$R/compare/$p2...$BASE" --jq '.status' | grep -qx -e ahead -e identical || no "the merged commit is not on the base"
-          gh api "$R/compare/$BEFORE...$SHA" > head.json || no "no compare of the head"
-          gh api "$R/compare/$BEFORE...$p2" > base.json || no "no compare of the base side"
-          [ "$(jq '(.files | length) < 300' head.json base.json | sort -u)" = true ] || no "a file list reached its limit"
-          jq -r '.files[] | .filename, (.previous_filename // empty)' head.json | sort -u > head.txt
-          jq -r '.files[] | .filename, (.previous_filename // empty)' base.json | sort -u > base.txt
-          grep -q . base.txt || no "the base brought nothing"
-          [ -z "$(comm -23 head.txt base.txt)" ] || no "the merge changed a file the base did not"
+          T=${RUNNER_TEMP:-.}
+          gh api "$R/compare/$BEFORE...$SHA" > "$T/head.json" || no "no compare of the head"
+          gh api "$R/compare/$BEFORE...$p2" > "$T/base.json" || no "no compare of the base side"
+          [ "$(jq '((.files | type) == "array") and ((.files | length) < 300)' "$T/head.json" "$T/base.json" | sort -u)" = true ] || no "a file list is missing or reached its limit"
+          jq -r '.files[] | .filename, (.previous_filename // empty)' "$T/head.json" | sort -u > "$T/head.txt"
+          jq -r '.files[] | .filename, (.previous_filename // empty)' "$T/base.json" | sort -u > "$T/base.txt"
+          grep -q . "$T/base.txt" || no "the base brought nothing"
+          [ -z "$(comm -23 "$T/head.txt" "$T/base.txt")" ] || no "the merge changed a file the base did not"
           grep -q . paths.txt || no "no list of the pull request's paths"
-          grep -qxF -f base.txt paths.txt && no "the base and the pull request touch one path"
-          grep -qE '^(Cargo\.(lock|toml)|pnpm-lock\.yaml|package\.json|\.github/|docker/|deny\.toml)' base.txt && no "the base changed a shared file"
+          [ "$(wc -l < paths.txt)" -lt 3000 ] || no "the pull request's path list may be cut"
+          grep -qxF -f "$T/base.txt" paths.txt && no "the base and the pull request touch one path"
+          # a root file (a manifest, a lockfile, a toolchain pin) or a build or workflow folder the base changed can affect every part
+          grep -qE '^[^/]+$|^(\.github|\.cargo|docker)/' "$T/base.txt" && no "the base changed a shared file"
           key() { awk -F/ '{ if (($1 == "packages" || $1 == "docs") && NF > 2) print $1 "/" $2; else if (NF > 1) print $1; else print "." }' | sort -u; }
-          key < base.txt > base.keys; key < paths.txt > pr.keys
-          [ -z "$(comm -12 base.keys pr.keys)" ] || no "the base and the pull request touch one package"
-          echo "update-smoke: the base brought $(wc -l < base.txt) paths, none shared with the pull request"
+          key < "$T/base.txt" > "$T/base.keys"; key < paths.txt > "$T/pr.keys"
+          [ -z "$(comm -12 "$T/base.keys" "$T/pr.keys")" ] || no "the base and the pull request touch one package"
+          echo "update-smoke: the base brought $(wc -l < "$T/base.txt") paths, none shared with the pull request"
           echo "update_smoke=true" >> "$GITHUB_OUTPUT"
       - name: Scope
         id: scope
