@@ -2207,7 +2207,7 @@ jobs:
           sha: ${{ github.event.client_payload.sha }}
           context: ci
           state: ${{ job.status == 'success' && 'success' || 'failure' }}
-          description: ${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}
+          description: "${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}"
 
       # The commit status `docs` (scripts/land.sh requires it): the docs checks of the client job. A change that leaves the
       # client job rightly skipped (plans and other docs the checks do not read) has nothing for them to check.
