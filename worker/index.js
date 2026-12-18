@@ -1,7 +1,8 @@
 // Receives the private repo's GitHub webhooks and starts the ci repo. Holds no source and spends no Actions minutes.
 // Secrets (Worker secrets): WEBHOOK_SECRET (shared with the webhook), DISPATCHER_APP_ID and DISPATCHER_APP_KEY (the PKCS#8 key of
 // the dispatcher app, contents write on the ci repo only; a token of one hour is minted from them).
-// Only the sha, the base sha, the pull request number, the event kind and (for a tag) the tag name leave this Worker:
+// Only the sha, the base sha, the pull request number, the event kind, (for a tag) the tag name and (for a pull request push) the
+// sha the branch pointed to before it leave this Worker:
 // never a branch name, title, message or author.
 
 import { installationToken } from "./app-token.js";
@@ -46,7 +47,9 @@ export function plan(event, p) {
     if (!isSource(pr.head.repo)) return null; // never a fork
     if (!BRANCHES.includes(pr.base.ref)) return null;
     // draft and action ride in the payload: a draft runs the smoke set (ci.yaml), ready_for_review starts the full set (R171 2.1)
-    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), draft: pr.draft === true ? "true" : "false", action: p.action };
+    // before is the head the push replaced, so ci can tell an update of the base from a change of the pull request (ci.yaml, update-smoke)
+    const before = p.action === "synchronize" && /^[0-9a-f]{40}$/.test(p.before || "") ? p.before : "";
+    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), draft: pr.draft === true ? "true" : "false", action: p.action, before };
   }
   if (event === "issue_comment") {
     if (p.action !== "created" || !p.issue) return null;

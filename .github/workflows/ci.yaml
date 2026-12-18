@@ -79,6 +79,7 @@ jobs:
       client: ${{ steps.scope.outputs.client }}
       installer: ${{ steps.scope.outputs.installer }}
       smoke: ${{ steps.scope.outputs.smoke }}
+      update_smoke: ${{ steps.scope.outputs.update_smoke }}
       browsers_matrix: ${{ steps.matrices.outputs.browsers }}
       real_matrix: ${{ steps.matrices.outputs.real }}
       static_matrix: ${{ steps.matrices.outputs.static }}
@@ -106,7 +107,7 @@ jobs:
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          permissions: '{"pull_requests":"read"}'
+          permissions: '{"pull_requests":"read","contents":"read","statuses":"read"}'
       # The file list is fetched here by an inline `gh` call; the Scope step below runs a script of the source and holds no token.
       - name: List the pull request's paths  # no-key-check: inline gh call with the read-only files token; no source file runs in it
         if: github.event.client_payload.event == 'pull_request'
@@ -115,12 +116,51 @@ jobs:
           PR: ${{ github.event.client_payload.pr }}
         run: |
           gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > paths.txt || : > paths.txt
+      # update-smoke: a push that only merges the base into a head whose `ci` was green, where what the base
+      # brought in touches no path, package or shared file of the pull request, runs the smoke set. Every doubt reads as "full":
+      # a failed lookup, a list cut at 300 files, a merge that changed a file the base did not.
+      - name: Read the shape of the update  # no-key-check: inline gh and jq text with the read-only files token; no source file runs in it
+        id: shape
+        if: github.event.client_payload.event == 'pull_request' && github.event.client_payload.draft != 'true' && github.event.client_payload.before != ''
+        env:
+          GH_TOKEN: ${{ steps.files-token.outputs.token }}
+          SHA: ${{ github.event.client_payload.sha }}
+          BEFORE: ${{ github.event.client_payload.before }}
+          BASE: ${{ github.event.client_payload.base }}
+        run: |
+          R=repos/termenbox/termenbox-source
+          no() { echo "full run: $1"; echo "update_smoke=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          for v in "$SHA" "$BEFORE" "$BASE"; do case "$v" in *[!0-9a-f]* | "") no "bad sha" ;; esac; done
+          prev=$(gh api "$R/commits/$BEFORE/status" --jq '[.statuses[] | select(.context == "ci")] | first | .state // ""') || no "no status of the previous head"
+          [ "$prev" = success ] || no "the previous head's ci was not green"
+          parents=$(gh api "$R/commits/$SHA" --jq '[.parents[].sha] | join(" ")') || no "no head commit"
+          set -- $parents
+          [ "$#" = 2 ] && [ "$1" = "$BEFORE" ] || no "not a merge into the previous head"
+          p2=$2
+          # the second parent is the base, or a commit on it
+          gh api "$R/compare/$p2...$BASE" --jq '.status' | grep -qx -e ahead -e identical || no "the merged commit is not on the base"
+          gh api "$R/compare/$BEFORE...$SHA" > head.json || no "no compare of the head"
+          gh api "$R/compare/$BEFORE...$p2" > base.json || no "no compare of the base side"
+          [ "$(jq '(.files | length) < 300' head.json base.json | sort -u)" = true ] || no "a file list reached its limit"
+          jq -r '.files[] | .filename, (.previous_filename // empty)' head.json | sort -u > head.txt
+          jq -r '.files[] | .filename, (.previous_filename // empty)' base.json | sort -u > base.txt
+          grep -q . base.txt || no "the base brought nothing"
+          [ -z "$(comm -23 head.txt base.txt)" ] || no "the merge changed a file the base did not"
+          grep -q . paths.txt || no "no list of the pull request's paths"
+          grep -qxF -f base.txt paths.txt && no "the base and the pull request touch one path"
+          grep -qE '^(Cargo\.(lock|toml)|pnpm-lock\.yaml|package\.json|\.github/|docker/|deny\.toml)' base.txt && no "the base changed a shared file"
+          key() { awk -F/ '{ if (($1 == "packages" || $1 == "docs") && NF > 2) print $1 "/" $2; else if (NF > 1) print $1; else print "." }' | sort -u; }
+          key < base.txt > base.keys; key < paths.txt > pr.keys
+          [ -z "$(comm -12 base.keys pr.keys)" ] || no "the base and the pull request touch one package"
+          echo "update-smoke: the base brought $(wc -l < base.txt) paths, none shared with the pull request"
+          echo "update_smoke=true" >> "$GITHUB_OUTPUT"
       - name: Scope
         id: scope
         env:
           EVENT: ${{ github.event.client_payload.event }}
           PR: ${{ github.event.client_payload.pr }}
           DRAFT: ${{ github.event.client_payload.draft }}
+          UPDATE_SMOKE: ${{ steps.shape.outputs.update_smoke }}
         run: |
           if [ "$EVENT" = push ] || [ "$DRAFT" = true ]; then
             # A push to a draft pull request runs the same smoke set (R171 2.1); the full set runs at ready and on each push after it.
@@ -137,7 +177,15 @@ jobs:
           else
             # A failed or empty lookup reads as "everything changed": the script then turns every job on.
             [ -f paths.txt ] || : > paths.txt
-            sh .github/scripts/ci-scope.sh < paths.txt | tee -a "$GITHUB_OUTPUT"
+            sh .github/scripts/ci-scope.sh < paths.txt > scope.txt
+            if [ "$UPDATE_SMOKE" = true ] && grep -qx 'code=true' scope.txt; then
+              # An update of the base the pull request does not touch runs the smoke set, as a push does; a change that already skips the code jobs stays as cheap as it was.
+              printf 'code=true\nscripted=true\nmedia=true\nserver=true\nclient=true\ninstaller=true\nsmoke=true\nupdate_smoke=true\n' | tee -a "$GITHUB_OUTPUT"
+              echo '[{"engine":"firefox"},{"engine":"webkit"},{"engine":"chromium","runs":"desktop:1440x900:2"}]' > skip.json
+              echo '[]' > skip_static.json
+              exit 0
+            fi
+            tee -a "$GITHUB_OUTPUT" < scope.txt
             echo 'smoke=false' | tee -a "$GITHUB_OUTPUT"
             # A pull request runs one desktop and one phone size, not every size: Chromium at 1440x900, WebKit (the proxy for
             # iOS Safari 16.4+) at 1440x900 and on the phone, only when the client changed, and the real server on Chromium
@@ -2156,7 +2204,7 @@ jobs:
           sha: ${{ github.event.client_payload.sha }}
           context: ci
           state: ${{ job.status == 'success' && 'success' || 'failure' }}
-          description: ${{ steps.finish.outputs.summary || 'ci result' }}
+          description: ${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}
 
       # The commit status `docs` (scripts/land.sh requires it): the docs checks of the client job. A change that leaves the
       # client job rightly skipped (plans and other docs the checks do not read) has nothing for them to check.
