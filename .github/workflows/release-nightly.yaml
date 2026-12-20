@@ -54,10 +54,10 @@ jobs:
       docker_tags: ${{ steps.s.outputs.docker_tags }}
       publish: ${{ steps.s.outputs.publish }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -67,7 +67,7 @@ jobs:
           fetch: develop
       - id: rt-commits
         name: Token for the next step (contents/statuses)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -129,7 +129,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/finish@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           key: ${{ secrets.LOG_KEY }}
           name: select-${{ strategy.job-index }}
@@ -190,17 +190,17 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
       - name: Token for the public product repo
         id: publisher
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -215,7 +215,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/finish@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
         with:
           key: ${{ secrets.LOG_KEY }}
           name: prune-${{ strategy.job-index }}
