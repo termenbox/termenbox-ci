@@ -1,7 +1,7 @@
 name: Release (stable)
 run-name: "Release (stable) · ${{ github.event.client_payload.pr && format('PR #{0}', github.event.client_payload.pr) || github.event.client_payload.tag || github.event.client_payload.event || 'manual' }}${{ github.event.client_payload.sha && format(' · {0}', github.event.client_payload.sha) || '' }}"
 
-# A tag vX.Y.Z on master publishes the stable release: binaries, tmux, a manifest signed by the stable key
+# A tag vX.Y.Z on master publishes the stable release: binaries, a manifest signed by the stable key
 # `r1` from the `stable` environment, and the GitHub "latest" release. It also moves channel-beta when this release is newer
 # than the last beta, because a beta server follows the stable line too. The Docker tags come from docker-build.yaml.
 # Run by hand it does everything but publish, so the pipeline can be tested.
@@ -58,10 +58,10 @@ jobs:
       docker_tags: ${{ steps.g.outputs.docker_tags }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -72,7 +72,7 @@ jobs:
           branch: master
       - id: rt-commits
         name: Token for the next step (contents/statuses)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -114,7 +114,7 @@ jobs:
       - name: Token for the review repo
         id: reviews
         if: steps.g.outputs.run == 'true'
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -147,7 +147,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           key: ${{ secrets.LOG_KEY }}
           name: gate-${{ strategy.job-index }}
@@ -256,7 +256,7 @@ jobs:
         id: native
         if: needs.release.result == 'success'
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.DISPATCHER_APP_ID }}
           app-key: ${{ secrets.DISPATCHER_APP_KEY }}

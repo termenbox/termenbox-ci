@@ -20,7 +20,8 @@ BASE = "https://dl.termenbox.dev"
 ARCHES = ("x86_64", "aarch64")
 NOTICES = ("tmux-COPYING", "tmux-libevent-LICENSE", "tmux-ncurses-COPYING")
 TOP = {"version", "channel", "freeze", "issued_at", "notes", "binaries", "tmux", "tmux_notices", "image", "binaries_ee", "image_ee"}
-REQUIRED = {"version", "channel", "freeze", "issued_at", "notes", "binaries", "tmux", "tmux_notices"}
+REQUIRED = {"version", "channel", "freeze", "issued_at", "notes", "binaries"}
+TMUX = {"tmux", "tmux_notices"}  # a release that ships no tmux lists neither; one that ships it lists both
 
 
 def fail(message):
@@ -52,6 +53,8 @@ def check(manifest, assets, version, channel, now=None):
     extra, missing = set(manifest) - TOP, REQUIRED - set(manifest)
     if extra or missing:
         fail(f"unexpected keys {sorted(extra)}, missing keys {sorted(missing)}")
+    if len(TMUX & set(manifest)) == 1:
+        fail("tmux and tmux_notices are listed together or not at all")
     if manifest["version"] != version or manifest["channel"] != channel:
         fail("version or channel is not the one of this run")
     if manifest["freeze"] is not False:
@@ -62,7 +65,9 @@ def check(manifest, assets, version, channel, now=None):
     if not isinstance(manifest["notes"], str):
         fail("notes is not text")
     base = f"{BASE}/{channel}/{version}"
-    groups = [("binaries", {a: f"termenbox-server-{a}-linux" for a in ARCHES}, "free"), ("tmux", {a: f"tmux-{a}-linux" for a in ARCHES}, None), ("tmux_notices", {n: n for n in NOTICES}, None)]
+    groups = [("binaries", {a: f"termenbox-server-{a}-linux" for a in ARCHES}, "free")]
+    if "tmux" in manifest:
+        groups += [("tmux", {a: f"tmux-{a}-linux" for a in ARCHES}, None), ("tmux_notices", {n: n for n in NOTICES}, None)]
     if "binaries_ee" in manifest:
         groups.append(("binaries_ee", {a: f"termenbox-server-ee-{a}-linux" for a in ARCHES}, "ee"))
     for group, files, edition in groups:
