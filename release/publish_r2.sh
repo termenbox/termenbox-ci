@@ -121,7 +121,11 @@ type_of() {
     *) echo application/octet-stream ;;
   esac
 }
-files="termenbox-server-x86_64-linux termenbox-server-aarch64-linux tmux-x86_64-linux tmux-aarch64-linux tmux-COPYING tmux-libevent-LICENSE tmux-ncurses-COPYING LICENSE NOTICES SHA256SUMS manifest.json.sig manifest.json"
+files="termenbox-server-x86_64-linux termenbox-server-aarch64-linux LICENSE NOTICES SHA256SUMS manifest.json.sig manifest.json"
+# The bundled tmux ships only when the release built it (decision 0374: none since 0.2.4).
+for f in tmux-x86_64-linux tmux-aarch64-linux tmux-COPYING tmux-libevent-LICENSE tmux-ncurses-COPYING; do
+  [ ! -f "$dist/$f" ] || files="$f $files"
+done
 # The EE binaries ship when the release built them (a tag from before the edition split has none).
 for f in termenbox-server-ee-x86_64-linux termenbox-server-ee-aarch64-linux; do
   [ ! -f "$dist/$f" ] || files="$f $files"

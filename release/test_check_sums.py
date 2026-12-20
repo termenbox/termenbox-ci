@@ -50,6 +50,12 @@ class CheckSums(unittest.TestCase):
         (self.dir / "install-verified.sh").write_bytes(b"changed")
         self.refused(text)
 
+    def test_a_release_with_or_without_tmux_passes(self):
+        check_sums.check(self.sums(list(check_sums.REQUIRED)), self.dir, self.manifest)
+        for n in check_sums.TMUX:
+            (self.dir / n).write_bytes(n.encode())
+        check_sums.check(self.sums(list(check_sums.REQUIRED) + list(check_sums.TMUX)), self.dir, self.manifest)
+
     def test_the_ee_binaries_are_optional_but_not_unchecked(self):
         ee = [f"termenbox-server-ee-{a}-linux" for a in check_sums.ARCHES]
         self.names += ee

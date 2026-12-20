@@ -16,10 +16,11 @@ from pathlib import Path
 ARCHES = ("x86_64", "aarch64")
 REQUIRED = (
     [f"termenbox-server-{a}-linux" for a in ARCHES]
-    + [f"tmux-{a}-linux" for a in ARCHES]
-    + ["tmux-COPYING", "tmux-libevent-LICENSE", "tmux-ncurses-COPYING", "LICENSE", "NOTICES", "manifest.json", "manifest.json.sig"]
+    + ["LICENSE", "NOTICES", "manifest.json", "manifest.json.sig"]
 )
-OPTIONAL = ("install.sh", "install-verified.sh", "uninstall-verified.sh") + tuple(f"termenbox-server-ee-{a}-linux" for a in ARCHES)
+# A release ships no tmux (decision 0374); an older one still lists it, so the names stay allowed.
+TMUX = tuple(f"tmux-{a}-linux" for a in ARCHES) + ("tmux-COPYING", "tmux-libevent-LICENSE", "tmux-ncurses-COPYING")
+OPTIONAL = ("install.sh", "install-verified.sh", "uninstall-verified.sh") + tuple(f"termenbox-server-ee-{a}-linux" for a in ARCHES) + TMUX
 LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)")
 
 
