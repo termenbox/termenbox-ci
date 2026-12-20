@@ -57,6 +57,16 @@ class CheckManifest(unittest.TestCase):
         self.m["image"] = {a: "sha256:" + "a" * 64 for a in ("x86_64", "aarch64")}
         check_manifest.check(self.m, self.assets, V, C)
 
+    def test_a_manifest_that_ships_no_tmux_passes(self):
+        del self.m["tmux"], self.m["tmux_notices"]
+        check_manifest.check(self.m, self.assets, V, C)
+
+    def test_tmux_without_its_notices_or_the_reverse_is_refused(self):
+        for key in ("tmux", "tmux_notices"):
+            m = copy.deepcopy(self.m)
+            del m[key]
+            self.refused(m, because="together or not at all")
+
     def test_another_version_or_channel_is_refused(self):
         self.refused(self.m, version="1.2.3")
         self.refused(self.m, channel="stable")
