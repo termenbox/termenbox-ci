@@ -87,9 +87,9 @@ jobs:
       run:
         shell: quiet {0}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -148,7 +148,7 @@ jobs:
           [ "$bad" = 0 ] || { echo "::error::a shuffled run failed"; exit 1; }
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           key: ${{ secrets.LOG_KEY }}
           name: rust-shuffle
@@ -170,9 +170,9 @@ jobs:
       run:
         shell: quiet {0}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -218,7 +218,7 @@ jobs:
           [ "$bad" = 0 ] || { echo "::error::a shuffled run failed"; exit 1; }
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           key: ${{ secrets.LOG_KEY }}
           name: client-shuffle

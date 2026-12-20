@@ -84,11 +84,11 @@ jobs:
       editions: ${{ steps.p.outputs.editions }}
       matrix: ${{ steps.p.outputs.matrix }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
       # The whole history: the security review gate below asks whether the commit is on master.
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -145,7 +145,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/seal@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/seal@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           name: plan-${{ strategy.job-index }}
           status: ${{ job.status }}
@@ -163,11 +163,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
       - name: Token for the review repo
         id: reviews
-        uses: termenbox/termenbox-ci/.github/actions/app-token@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -175,7 +175,7 @@ jobs:
           permissions: '{"issues":"read"}'
 
       # The whole history: the gate asks whether the commit is on master.
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ needs.plan.outputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -221,9 +221,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -283,7 +283,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/seal@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/seal@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           name: build-${{ strategy.job-index }}
           status: ${{ job.status }}
@@ -307,7 +307,7 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -336,7 +336,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           key: ${{ secrets.LOG_KEY }}
           name: manifest-${{ strategy.job-index }}
@@ -375,7 +375,7 @@ jobs:
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
-      - uses: termenbox/termenbox-ci/.github/actions/post-status@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+      - uses: termenbox/termenbox-ci/.github/actions/post-status@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}

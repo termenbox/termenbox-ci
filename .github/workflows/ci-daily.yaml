@@ -27,7 +27,7 @@ jobs:
     steps:
       - id: rt-develop
         name: Token to read the head of develop
-        uses: termenbox/termenbox-ci/.github/actions/app-token@f59f4fe1c1c3c117e10a4eb2424917839d07db5c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
