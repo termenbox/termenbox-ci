@@ -88,7 +88,7 @@ jobs:
         if: steps.install.outcome == 'success'
         continue-on-error: true
         run: |
-          "$RUNNER_TEMP/pdfenv/bin/python" scripts/report-pdf.py "$KIND" "$RUNNER_TEMP/digest.json" "$RUNNER_TEMP/digest.pdf" >/dev/null 2>"$RUNNER_TEMP/render.err" || { echo "render failed"; exit 1; }
+          "$RUNNER_TEMP/pdfenv/bin/python" -I scripts/report-pdf.py "$KIND" "$RUNNER_TEMP/digest.json" "$RUNNER_TEMP/digest.pdf" >/dev/null 2>"$RUNNER_TEMP/render.err" || { echo "render failed"; exit 1; }
           echo "pdf $(wc -c < "$RUNNER_TEMP/digest.pdf") bytes"
 
       - name: Send it to Telegram
