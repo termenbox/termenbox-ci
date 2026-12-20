@@ -122,7 +122,7 @@ type_of() {
   esac
 }
 files="termenbox-server-x86_64-linux termenbox-server-aarch64-linux LICENSE NOTICES SHA256SUMS manifest.json.sig manifest.json"
-# The bundled tmux ships only when the release built it (decision 0374: none since 0.2.4).
+# The bundled tmux ships only when the release built it.
 for f in tmux-x86_64-linux tmux-aarch64-linux tmux-COPYING tmux-libevent-LICENSE tmux-ncurses-COPYING; do
   [ ! -f "$dist/$f" ] || files="$f $files"
 done
