@@ -61,25 +61,64 @@ jobs:
         run: |
           git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
 
-      - name: Build the digest and send it
+      - name: Read the digest numbers
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
           GH_REPO: termenbox/termenbox-source
-          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
           KIND: ${{ inputs.kind || (github.event.schedule == '45 5 * * 1' && 'weekly' || 'daily') }}
         run: |
           case "$KIND" in daily) script=scripts/daily-stats.mjs ;; weekly) script=scripts/weekly-stats.mjs ;; *) echo "bad kind"; exit 1 ;; esac
-          node "$script" > "$RUNNER_TEMP/digest.txt" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
-          [ -s "$RUNNER_TEMP/digest.txt" ] || { echo "digest is empty"; exit 1; }
-          # Telegram HTML mode: escape the three characters it treats as markup, then wrap in <pre>
-          text=$(head -c 3800 "$RUNNER_TEMP/digest.txt" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 \
-            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "parse_mode=HTML" \
-            --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=<pre>${text}</pre>" 2>/dev/null) || code=curl-failed
-          echo "telegram answered $code"
-          [ "$code" = 200 ] || exit 1
+          echo "KIND=$KIND" >> "$GITHUB_ENV"
+          node "$script" --json > "$RUNNER_TEMP/digest.json" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
+          node "$script" > "$RUNNER_TEMP/digest.txt" 2>> "$RUNNER_TEMP/digest.err" || { echo "text run exited $?"; exit 1; }
+          if [ ! -s "$RUNNER_TEMP/digest.json" ] || [ ! -s "$RUNNER_TEMP/digest.txt" ]; then echo "digest is empty"; exit 1; fi
+          echo "digest json $(wc -c < "$RUNNER_TEMP/digest.json") bytes, text $(wc -c < "$RUNNER_TEMP/digest.txt") bytes, tags $(git tag --list 'v*' | wc -l)"
+
+      # No secret is in the environment of the next two steps: they install a hash-pinned PyPI package and run the renderer.
+      - name: Install the PDF renderer
+        id: install
+        continue-on-error: true
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pdfenv" >/dev/null 2>&1 || { echo "venv failed"; exit 1; }
+          "$RUNNER_TEMP/pdfenv/bin/pip" install -q --require-hashes --disable-pip-version-check -r scripts/report-pdf.requirements.txt >/dev/null 2>&1 || { echo "pip install failed"; exit 1; }
+          echo "renderer installed"
+
+      - name: Render the PDF
+        id: render
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/pdfenv/bin/python" scripts/report-pdf.py "$KIND" "$RUNNER_TEMP/digest.json" "$RUNNER_TEMP/digest.pdf" >/dev/null 2>"$RUNNER_TEMP/render.err" || { echo "render failed"; exit 1; }
+          echo "pdf $(wc -c < "$RUNNER_TEMP/digest.pdf") bytes"
+
+      - name: Send it to Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PDF_OK: ${{ steps.render.outcome }}
+        run: |
+          # Caption: counts only, no PR titles. A failed render falls back to the plain text message.
+          if [ "$KIND" = daily ]; then
+            caption=$(jq -r '"Daily digest, " + (if (.flags|length) > 0 then "\(.flags|length) need a look" else "all clear" end) + " · " + (.metrics.commits[0]|tostring) + " commits, " + ((.prsMerged // 0)|tostring) + " PRs merged"' "$RUNNER_TEMP/digest.json")
+          else
+            caption=$(jq -r '"Weekly report " + .week + " · " + (.commits|tostring) + " commits, " + ((.prs.merged // 0)|tostring) + " PRs merged"' "$RUNNER_TEMP/digest.json")
+          fi
+          if [ "$PDF_OK" = success ] && [ -s "$RUNNER_TEMP/digest.pdf" ]; then
+            code=$(curl -sS -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' --max-time 60 \
+              "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
+              -F "chat_id=${TG_CHAT}" -F "caption=${caption}" \
+              -F "document=@${RUNNER_TEMP}/digest.pdf;filename=termenbox-${KIND}-$(date -u +%F).pdf;type=application/pdf" 2>/dev/null) || code=curl-failed
+            echo "telegram document answered $code"
+          else
+            text=$(head -c 3800 "$RUNNER_TEMP/digest.txt" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+            code=$(curl -sS -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' --max-time 30 \
+              "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "parse_mode=HTML" \
+              --data-urlencode "disable_web_page_preview=true" --data-urlencode "text=<pre>${text}</pre>" 2>/dev/null) || code=curl-failed
+            echo "telegram text fallback answered $code"
+          fi
+          # Telegram's reason is a fixed phrase ("chat not found"); it holds neither the token nor the digest text
+          [ "$code" = 200 ] || { jq -r '.description // empty' "$RUNNER_TEMP/tg.json" 2>/dev/null | head -c 120; echo; exit 1; }
 
       - if: always()
         id: finish
