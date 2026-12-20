@@ -55,6 +55,12 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           permissions: '{"pull_requests":"read","statuses":"read","contents":"read"}'
 
+      - name: Fetch the release tags (the checkout takes none)
+        env:
+          TOKEN: ${{ steps.read-token.outputs.token }}
+        run: |
+          git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
+
       - name: Build the digest and send it
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
