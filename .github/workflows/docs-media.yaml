@@ -2,7 +2,8 @@ name: Docs Media
 
 # Renders the documentation videos on scripted data, puts them on a Pages preview and opens a review issue for the
 # owner. It runs by hand (GitHub lets only people with write access run it) and at every stable release tag, where it renders
-# the videos whose inputs changed since they were approved (scripts/docs-media-stale.mjs) and renders nothing when none did.
+# the videos whose inputs changed since they were approved (scripts/docs-media-stale.mjs) plus the two whose posters are the
+# landing page's hero images, so those are retaken on every stable release, and reviews them like any other render.
 # Nothing is published by this workflow: the owner approves in the review issue. The job that runs the source's code (render)
 # holds no Cloudflare or status token; the job that holds them (publish) has no checkout and runs none of the source's code. Never a pull-request-triggered run with
 # secrets. Inputs reach the steps through env, never spliced into a script. Replaces dialog-videos.yaml once the first
@@ -96,13 +97,19 @@ jobs:
         env:
           CASE: ${{ inputs.case || 'stale' }}
           PROFILE: ${{ inputs.profile || 'both' }}
+          EVENT: ${{ github.event_name }}
+          # The two videos whose posters are the landing page's hero images (packages/site/src/partials/hero.html).
+          HERO_CASES: other-agent answer-from-the-train
         run: |
           node e2e/video/render.mjs --list --json > "$RUNNER_TEMP/catalog.json"
           # a marker that was deleted or renamed would leave the video out of its page without a word
           node ../../scripts/docs-media.mjs cases --catalog "$RUNNER_TEMP/catalog.json" ../../README.md $(find ../../docs -name '*.md')
           # stale and stale-all name the videos whose inputs changed since they were rendered; the list is made here, not typed
           case "$CASE" in
-            stale) CASE=$(node ../../scripts/docs-media-stale.mjs --cases) || exit 1 ;;
+            stale)
+              CASE=$(node ../../scripts/docs-media-stale.mjs --cases) || exit 1
+              # A stable release retakes the hero images even when no input of theirs changed: the app around them did.
+              if [ "$EVENT" = repository_dispatch ]; then CASE=$(printf '%s\n' $CASE $HERO_CASES | sort -u | tr '\n' ' '); fi ;;
             stale-all) CASE=$(node ../../scripts/docs-media-stale.mjs --cases --all) || exit 1 ;;
           esac
           export CASE
