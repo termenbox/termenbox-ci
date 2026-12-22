@@ -1,0 +1,193 @@
+name: Ship drill bench
+
+# A one-shot harness for the session shipper's memory (its S.3 load drill): it builds the ignored
+# test `ship::shipper::tests::drill_load_to_the_real_bucket` of one source ref and runs it against an S3 server (Versity S3 Gateway) on the runner, once
+# per tab count and MALLOC_ARENA_MAX setting, interleaved round by round (a difference between settings is not the difference
+# between two minutes of a shared machine). One JSON row per turn reaches the log: tabs, arena, round, turn, rss_mb (RSS),
+# live_mb (allocator bytes in use), rss_after_trim_mb (RSS after malloc_trim(0)), fds, acked, shortfall, ack p50/p95.
+# Allocator high-water shows as rss_mb far above rss_after_trim_mb; memory something still holds shows as live_mb near rss_mb.
+#
+# Latency here is runner-to-S3-server on loopback, NOT the owner's link to R2: the times are not comparable with the
+# R2 readings, which stay in the source repository's notes. Memory per tab is what this measures.
+# The S3 server runs with throwaway keys made per run (masked in the log); no repository secret, no R2 and no real bucket is used.
+# Every build and test output goes to a file that is uploaded encrypted; only the `row` lines reach the log.
+# Never add a pull_request trigger: a fork PR could change this file and print the checkout.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref to measure (a branch, tag or sha of termenbox-source)
+        default: fix/ship-rss-growth
+      tabs:
+        description: Tab counts, a list such as 100,300,600,1000
+        default: '100,300,600,1000'
+      turns:
+        description: Turns of 1 MiB per tab
+        default: '3'
+      arena:
+        description: MALLOC_ARENA_MAX settings, a list where an empty item or "default" leaves it unset, such as default,2 (empty is one unset run)
+        default: ''
+      rounds:
+        description: Interleaved rounds
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - id: rt-src
+        name: Token for the next step (contents)
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read"}'
+      - name: Check out the ref
+        env:
+          TOKEN: ${{ steps.rt-src.outputs.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set +x
+          git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
+          git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
+          sha=$(git -C src rev-parse --verify --quiet "origin/$REF" || git -C src rev-parse --verify --quiet "$REF") || { echo "no such ref"; exit 1; }
+          git -C src checkout --quiet --detach "$sha" >/dev/null 2>&1 || { echo "checkout failed"; exit 1; }
+          echo "checked out ${REF} ($(printf '%.8s' "$sha"))"
+      - name: Build the drill test (output withheld)
+        id: build
+        run: |
+          set +e
+          (cd src && cargo test --release -p termenbox-server --lib --no-run --message-format=json > ../build.json) > build.log 2>&1
+          rc=$?
+          bin=$(python3 -I -c '
+          import json
+          p = ""
+          for l in open("build.json"):
+              try:
+                  m = json.loads(l)
+              except ValueError:
+                  continue
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "termenbox-server" and m["profile"]["test"]:
+                  p = m["executable"]
+          print(p)')
+          [ -n "$bin" ] || rc=1
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+      - name: Start an S3 server with throwaway keys (output withheld)
+        id: minio
+        if: steps.build.outputs.exit == '0'
+        run: |
+          set +e
+          ak=$(openssl rand -hex 10); sk=$(openssl rand -hex 20)
+          echo "::add-mask::$ak"; echo "::add-mask::$sk"
+          mkdir -p "$RUNNER_TEMP/gw-data" "$RUNNER_TEMP/home"
+          # Versity S3 Gateway (posix backend): it answers If-None-Match (create-only) and If-Match (compare-and-swap) with 412
+          # and ranged GETs, which the shipper's head object needs; a server that ignores them must not be used here.
+          docker run -d --name gw --user "$(id -u):$(id -g)" -p 127.0.0.1:7070:7070 -e ROOT_ACCESS_KEY="$ak" -e ROOT_SECRET_KEY="$sk" \
+            -v "$RUNNER_TEMP/gw-data:/data" "$GW_IMAGE" posix /data > minio.log 2>&1 || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          i=0
+          until python3 -I -c 'import socket,sys; socket.create_connection(("127.0.0.1", 7070), 1)' 2>/dev/null; do
+            i=$((i + 1)); [ "$i" -gt 60 ] && { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+            sleep 1
+          done
+          # The bucket, made with one SigV4 request (no client image); the keys reach it through the environment only.
+          AK="$ak" SK="$sk" python3 -I - >> minio.log 2>&1 <<'PY' || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          import datetime, hashlib, hmac, http.client, os, sys
+          ak, sk, host, region = os.environ["AK"], os.environ["SK"], "127.0.0.1:7070", "us-east-1"
+          amz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"); day = amz[:8]
+          ph = hashlib.sha256(b"").hexdigest()
+          h = {"host": host, "x-amz-content-sha256": ph, "x-amz-date": amz}
+          sh = ";".join(sorted(h))
+          cr = "\n".join(["PUT", "/ship-drill", "", "".join(f"{k}:{h[k]}\n" for k in sorted(h)), sh, ph])
+          scope = f"{day}/{region}/s3/aws4_request"
+          sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(cr.encode()).hexdigest()])
+          k = ("AWS4" + sk).encode()
+          for m in (day, region, "s3", "aws4_request"):
+              k = hmac.new(k, m.encode(), hashlib.sha256).digest()
+          h["authorization"] = f"AWS4-HMAC-SHA256 Credential={ak}/{scope}, SignedHeaders={sh}, Signature={hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()}"
+          c = http.client.HTTPConnection(host); c.request("PUT", "/ship-drill", headers=h); r = c.getresponse()
+          print("make bucket:", r.status); sys.exit(0 if r.status == 200 else 1)
+          PY
+          # The keys live in this file only (mode 600), read by the drill through ship_credentials.json.
+          umask 077
+          printf '{"access_key":"%s","secret_key":"%s"}' "$ak" "$sk" > "$RUNNER_TEMP/home/ship_credentials.json"
+          echo "exit=0" >> "$GITHUB_OUTPUT"
+        env:
+          GW_IMAGE: versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 # v1.12.0
+      - name: Run the drill, interleaved (output withheld except the rows)
+        id: bench
+        if: steps.minio.outputs.exit == '0'
+        env:
+          BIN: ${{ steps.build.outputs.bin }}
+          TABS: ${{ inputs.tabs }}
+          TURNS: ${{ inputs.turns }}
+          ARENA: ${{ inputs.arena }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          set +e
+          ulimit -n 65536 || ulimit -n "$(ulimit -Hn)"
+          echo "runner: $(nproc) cores, $(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) MB, fd limit $(ulimit -n), load $(cut -d' ' -f1-3 /proc/loadavg)"
+          : > rows.txt
+          rc=0
+          [ -n "$ARENA" ] || ARENA=default
+          i=1
+          while [ "$i" -le "$ROUNDS" ]; do
+            for t in $(echo "$TABS" | tr ',' ' '); do
+              for a in $(echo "$ARENA" | tr ',' ' '); do
+                run="$RUNNER_TEMP/drill-$i-$t-$a"
+                mkdir -p "$run/cfg"
+                python3 -I - "$run/cfg/ship_settings.json" "$RUNNER_TEMP/home/ship_credentials.json" "drill-$i-$t-$a" <<'PY'
+          import json, sys
+          json.dump({"enabled": True, "endpoint": "http://127.0.0.1:7070", "bucket": "ship-drill", "region": "us-east-1",
+                     "prefix": sys.argv[3], "credentials_file": sys.argv[2], "excluded_workspaces": []}, open(sys.argv[1], "w"))
+          PY
+                if [ "$a" = default ]; then envv=""; else envv="MALLOC_ARENA_MAX=$a"; fi
+                env $envv TERMENBOX_DRILL_DIR="$run" DRILL_TABS="$t" DRILL_TURNS="$TURNS" \
+                  "$BIN" drill_load_to_the_real_bucket --ignored --nocapture --test-threads=1 >> bench.err 2>&1 || rc=1
+                python3 -I - "$run/result.json" "$i" "$a" <<'PY' | sed 's/^/row /' | tee -a rows.txt
+          import json, sys
+          try:
+              r = json.load(open(sys.argv[1]))
+          except Exception:
+              print(json.dumps({"round": int(sys.argv[2]), "arena": sys.argv[3], "error": "no result"}))
+              sys.exit(0)
+          for p in r["phases"]:
+              print(json.dumps({"round": int(sys.argv[2]), "arena": sys.argv[3], "tabs": r["tabs"], "turn": p["turn"],
+                  "rss_mb": p["rss_mb"], "live_mb": p.get("live_mb"), "rss_after_trim_mb": p.get("rss_after_trim_mb"),
+                  "fds": p.get("fds"), "acked": p["acknowledged_tabs"], "shortfall": p["shortfall"],
+                  "ack_p50_s": round(p["ack_p50_s"], 2), "ack_p95_s": round(p["ack_p95_s"], 2)}))
+          PY
+                rm -rf "$run"
+                rm -rf "$RUNNER_TEMP"/gw-data/ship-drill/* >/dev/null 2>&1
+              done
+            done
+            i=$((i + 1))
+          done
+          [ -s rows.txt ] || rc=1
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          { echo '```'; cat rows.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Encrypt logs
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          touch build.log bench.err minio.log
+          cat build.log minio.log bench.err > all.log
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
+          rm -f build.log build.json minio.log bench.err all.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ship-drill-bench-log-encrypted
+          path: all.log.enc
+          retention-days: 7
+      - name: Result
+        env:
+          BUILD: ${{ steps.build.outputs.exit }}
+          MINIO: ${{ steps.minio.outputs.exit }}
+          BENCH: ${{ steps.bench.outputs.exit }}
+        run: test "$BUILD" = 0 && test "$MINIO" = 0 && test "$BENCH" = 0
