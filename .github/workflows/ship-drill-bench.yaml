@@ -1,15 +1,15 @@
 name: Ship drill bench
 
 # A one-shot harness for the session shipper's memory (its S.3 load drill): it builds the ignored
-# test `ship::shipper::tests::drill_load_to_the_real_bucket` of one source ref and runs it against a MinIO on the runner, once
+# test `ship::shipper::tests::drill_load_to_the_real_bucket` of one source ref and runs it against an S3 server (Versity S3 Gateway) on the runner, once
 # per tab count and MALLOC_ARENA_MAX setting, interleaved round by round (a difference between settings is not the difference
 # between two minutes of a shared machine). One JSON row per turn reaches the log: tabs, arena, round, turn, rss_mb (RSS),
 # live_mb (allocator bytes in use), rss_after_trim_mb (RSS after malloc_trim(0)), fds, acked, shortfall, ack p50/p95.
 # Allocator high-water shows as rss_mb far above rss_after_trim_mb; memory something still holds shows as live_mb near rss_mb.
 #
-# Latency here is runner-to-MinIO on loopback, NOT the owner's link to R2: the times are not comparable with the
+# Latency here is runner-to-S3-server on loopback, NOT the owner's link to R2: the times are not comparable with the
 # R2 readings, which stay in the source repository's notes. Memory per tab is what this measures.
-# MinIO runs with throwaway keys made per run (masked in the log); no repository secret, no R2 and no real bucket is used.
+# The S3 server runs with throwaway keys made per run (masked in the log); no repository secret, no R2 and no real bucket is used.
 # Every build and test output goes to a file that is uploaded encrypted; only the `row` lines reach the log.
 # Never add a pull_request trigger: a fork PR could change this file and print the checkout.
 on:
@@ -77,27 +77,47 @@ jobs:
           [ -n "$bin" ] || rc=1
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
           echo "exit=$rc" >> "$GITHUB_OUTPUT"
-      - name: Start MinIO with throwaway keys (output withheld)
+      - name: Start an S3 server with throwaway keys (output withheld)
         id: minio
         if: steps.build.outputs.exit == '0'
         run: |
           set +e
           ak=$(openssl rand -hex 10); sk=$(openssl rand -hex 20)
           echo "::add-mask::$ak"; echo "::add-mask::$sk"
-          mkdir -p "$RUNNER_TEMP/minio-data" "$RUNNER_TEMP/home"
-          docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER="$ak" -e MINIO_ROOT_PASSWORD="$sk" \
-            -v "$RUNNER_TEMP/minio-data:/data" minio/minio:RELEASE.2025-04-22T22-12-26Z server /data > minio.log 2>&1 || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p "$RUNNER_TEMP/gw-data" "$RUNNER_TEMP/home"
+          # Versity S3 Gateway (posix backend): it answers If-None-Match (create-only) and If-Match (compare-and-swap) with 412
+          # and ranged GETs, which the shipper's head object needs; a server that ignores them must not be used here.
+          docker run -d --name gw --user "$(id -u):$(id -g)" -p 127.0.0.1:7070:7070 -e ROOT_ACCESS_KEY="$ak" -e ROOT_SECRET_KEY="$sk" \
+            -v "$RUNNER_TEMP/gw-data:/data" "$GW_IMAGE" posix /data > minio.log 2>&1 || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
           i=0
-          until curl -fs http://127.0.0.1:9000/minio/health/ready >/dev/null 2>&1; do
+          until python3 -I -c 'import socket,sys; socket.create_connection(("127.0.0.1", 7070), 1)' 2>/dev/null; do
             i=$((i + 1)); [ "$i" -gt 60 ] && { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
             sleep 1
           done
-          docker run --rm --network host --entrypoint sh -e AK="$ak" -e SK="$sk" minio/mc:RELEASE.2025-04-16T18-13-26Z \
-            -c 'mc alias set m http://127.0.0.1:9000 "$AK" "$SK" && mc mb m/ship-drill' >> minio.log 2>&1 || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          # The bucket, made with one SigV4 request (no client image); the keys reach it through the environment only.
+          AK="$ak" SK="$sk" python3 -I - >> minio.log 2>&1 <<'PY' || { echo "exit=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          import datetime, hashlib, hmac, http.client, os, sys
+          ak, sk, host, region = os.environ["AK"], os.environ["SK"], "127.0.0.1:7070", "us-east-1"
+          amz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"); day = amz[:8]
+          ph = hashlib.sha256(b"").hexdigest()
+          h = {"host": host, "x-amz-content-sha256": ph, "x-amz-date": amz}
+          sh = ";".join(sorted(h))
+          cr = "\n".join(["PUT", "/ship-drill", "", "".join(f"{k}:{h[k]}\n" for k in sorted(h)), sh, ph])
+          scope = f"{day}/{region}/s3/aws4_request"
+          sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(cr.encode()).hexdigest()])
+          k = ("AWS4" + sk).encode()
+          for m in (day, region, "s3", "aws4_request"):
+              k = hmac.new(k, m.encode(), hashlib.sha256).digest()
+          h["authorization"] = f"AWS4-HMAC-SHA256 Credential={ak}/{scope}, SignedHeaders={sh}, Signature={hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()}"
+          c = http.client.HTTPConnection(host); c.request("PUT", "/ship-drill", headers=h); r = c.getresponse()
+          print("make bucket:", r.status); sys.exit(0 if r.status == 200 else 1)
+          PY
           # The keys live in this file only (mode 600), read by the drill through ship_credentials.json.
           umask 077
           printf '{"access_key":"%s","secret_key":"%s"}' "$ak" "$sk" > "$RUNNER_TEMP/home/ship_credentials.json"
           echo "exit=0" >> "$GITHUB_OUTPUT"
+        env:
+          GW_IMAGE: versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 # v1.12.0
       - name: Run the drill, interleaved (output withheld except the rows)
         id: bench
         if: steps.minio.outputs.exit == '0'
@@ -122,7 +142,7 @@ jobs:
                 mkdir -p "$run/cfg"
                 python3 -I - "$run/cfg/ship_settings.json" "$RUNNER_TEMP/home/ship_credentials.json" "drill-$i-$t-$a" <<'PY'
           import json, sys
-          json.dump({"enabled": True, "endpoint": "http://127.0.0.1:9000", "bucket": "ship-drill", "region": "us-east-1",
+          json.dump({"enabled": True, "endpoint": "http://127.0.0.1:7070", "bucket": "ship-drill", "region": "us-east-1",
                      "prefix": sys.argv[3], "credentials_file": sys.argv[2], "excluded_workspaces": []}, open(sys.argv[1], "w"))
           PY
                 if [ "$a" = default ]; then envv=""; else envv="MALLOC_ARENA_MAX=$a"; fi
@@ -142,7 +162,7 @@ jobs:
                   "ack_p50_s": round(p["ack_p50_s"], 2), "ack_p95_s": round(p["ack_p95_s"], 2)}))
           PY
                 rm -rf "$run"
-                docker exec minio sh -c 'rm -rf /data/ship-drill/*' >/dev/null 2>&1
+                rm -rf "$RUNNER_TEMP"/gw-data/ship-drill/* >/dev/null 2>&1
               done
             done
             i=$((i + 1))
