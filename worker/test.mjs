@@ -9,7 +9,11 @@ assert.equal(plan("push", { repository: repo, ref: "refs/heads/develop", after: 
 assert.equal(plan("push", { repository: repo, ref: "refs/tags/v1.2.3", after: A, before: Z }).event, "tag");
 assert.equal(plan("push", { repository: { full_name: "evil/x" }, ref: "refs/heads/develop", after: A }), null);
 const pr = (head, action = "opened") => ({ repository: repo, action, pull_request: { number: 7, head: { sha: A, repo: head }, base: { sha: B, ref: "develop" } } });
-assert.deepEqual(plan("pull_request", pr(repo)), { event: "pull_request", sha: A, base: B, pr: "7", draft: "false", action: "opened" });
+assert.deepEqual(plan("pull_request", pr(repo)), { event: "pull_request", sha: A, base: B, pr: "7", draft: "false", action: "opened", before: "" });
+const sync = (before) => ({ ...pr(repo, "synchronize"), before });
+assert.equal(plan("pull_request", sync(B)).before, B, "a push to a pull request carries the head it replaced");
+assert.equal(plan("pull_request", sync("not-a-sha")).before, "", "a malformed before is dropped");
+assert.equal(plan("pull_request", { ...pr(repo, "opened"), before: B }).before, "", "only a synchronize carries before");
 assert.equal(plan("pull_request", pr({ full_name: "fork/termenbox" })), null);
 assert.equal(plan("pull_request", pr(repo, "closed")), null);
 assert.equal(plan("issue_comment", { repository: repo, action: "created", issue: { number: 3, pull_request: {} }, comment: { id: 9, body: "/regen" } }), null);

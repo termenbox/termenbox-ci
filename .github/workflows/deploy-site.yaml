@@ -43,7 +43,7 @@ jobs:
     steps:
       - id: rt-gate
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -64,7 +64,7 @@ jobs:
           for f in $files; do
             case "$f" in
             # What a deploy reads (siteInputs in scripts/build-site.mjs); the client job of ci.yaml fails when the two differ.
-              .github/repo-structure.json|README.md|SECURITY.md|docs/course/*|docs/docs-nav.json|docs/guide/*|docs/media/*|docs/recipes/*|docs/reference/*|packages/server/Cargo.toml|packages/site/*|scripts/build-site.mjs|scripts/check-docs.mjs|scripts/check-site.mjs|scripts/docs-media.mjs) yes ;;
+              .github/repo-structure.json|README.md|SECURITY.md|docs/course/*|docs/docs-nav.json|docs/guide/*|docs/media/*|docs/recipes/*|docs/reference/*|i18n/*|packages/server/Cargo.toml|packages/site/*|scripts/build-site.mjs|scripts/check-docs.mjs|scripts/check-site.mjs|scripts/docs-media.mjs) yes ;;
             esac
           done
           echo run=false >> "$GITHUB_OUTPUT"
@@ -81,9 +81,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@27bc56c163acd2b8f1820d3a70601533cda2989c
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -108,11 +108,24 @@ jobs:
           gh api "repos/termenbox/termenbox/releases?per_page=40" --jq '[.[] | {tagName: .tag_name, name: .name, publishedAt: .published_at, body: .body, url: .html_url, isDraft: .draft, isPrerelease: .prerelease}]' > releases.json \
             || { echo "::warning::could not read the releases; the changelog will link to GitHub"; rm -f releases.json; }
 
-      - name: Build the site with the course, its videos and the changelog
+      # The Download page links to the files of the newest native release. Every native release is a pre-release, so GitHub's
+      # latest/download address does not exist. A failure here must not stop a deploy: the buttons then open the Releases page.
+      - name: Collect the native releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -s releases.json ] && node scripts/build-site.mjs --releases releases.json; then :
+          gh api "repos/termenbox/termenbox-native-ci/releases?per_page=10" --jq '[.[] | {tag_name: .tag_name, draft: .draft, published_at: .published_at, assets: [.assets[] | {name: .name, browser_download_url: .browser_download_url}]}]' > native.json \
+            || { echo "::warning::could not read the native releases; the Download page will link to the Releases page"; rm -f native.json; }
+
+      - name: Build the site with the course, its videos, the changelog and the download links
+        run: |
+          flags=""
+          [ ! -s releases.json ] || flags="$flags --releases releases.json"
+          [ ! -s native.json ] || flags="$flags --native native.json"
+          # shellcheck disable=SC2086
+          if [ -n "$flags" ] && node scripts/build-site.mjs $flags; then :
           else
-            [ ! -s releases.json ] || echo "::warning::the releases file was refused; building without the changelog"
+            [ -z "$flags" ] || echo "::warning::a releases file was refused; building without the changelog and the download links"
             node scripts/build-site.mjs
           fi
 
@@ -129,7 +142,7 @@ jobs:
       # (third-party code) never runs with it and the checkout keeps no credential in .git/config.
       - id: rt-master
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -163,7 +176,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@27bc56c163acd2b8f1820d3a70601533cda2989c
+        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
         with:
           key: ${{ secrets.LOG_KEY }}
           name: deploy-${{ strategy.job-index }}

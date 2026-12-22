@@ -89,6 +89,7 @@ test("an opted-out step or job is skipped, and the list of them is pinned", () =
     "ci.yaml: job cache-prune",
     "ci.yaml: job media-stale",
     "ci.yaml: step changes",
+    "ci.yaml: step changes",
     "ci.yaml: step security-surface",
     "docker-build.yaml: job build",
     "docker-build.yaml: job plan",

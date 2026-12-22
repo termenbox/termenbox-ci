@@ -49,6 +49,8 @@
         "LOG_OPEN_KEY",
         "REPORTER_APP_ID",
         "REPORTER_APP_KEY",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
         "WEBHOOK_SECRET"
       ],
       "hooks": [],
