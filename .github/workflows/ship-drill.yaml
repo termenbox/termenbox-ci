@@ -18,7 +18,7 @@ on:
         description: Turns per tab
         default: '31'
       dead_from:
-        description: Store is down from this turn on (0-based), empty for a store that stays up
+        description: Store is down from this turn on (0-based), or none for a store that stays up
         default: '1'
       pause:
         description: Seconds between turns (31 turns of 60 is a 30 minute outage)
@@ -37,13 +37,23 @@ concurrency:
 jobs:
   drill:
     runs-on: ubuntu-latest
+    # Holds the R2_SHIP_* secrets; its branch policy lets main alone use them.
+    environment: drill
     timeout-minutes: 120
     steps:
-      - name: Check the inputs are numbers
+      - name: Check the inputs
         env:
-          ALL: ${{ inputs.tabs }}${{ inputs.turns }}${{ inputs.dead_from }}${{ inputs.pause }}${{ inputs.arena }}
+          ALL: ${{ inputs.tabs }}${{ inputs.turns }}${{ inputs.pause }}${{ inputs.arena }}
+          TURNS: ${{ inputs.turns }}
+          DEAD_FROM: ${{ inputs.dead_from }}
         run: |
-          case "$ALL" in *[!0-9]*) echo "tabs, turns, dead_from, pause and arena must be digits"; exit 2;; esac
+          case "$ALL" in *[!0-9]*) echo "tabs, turns, pause and arena must be digits"; exit 2;; esac
+          # One turn with the store up is what shows the key and the bucket work.
+          [ -n "$TURNS" ] && [ "$TURNS" -ge 1 ] || { echo "turns must be at least 1"; exit 2; }
+          if [ "$DEAD_FROM" != none ]; then
+            case "$DEAD_FROM" in ''|*[!0-9]*) echo "dead_from must be none or a number"; exit 2;; esac
+            [ "$DEAD_FROM" -ge 1 ] && [ "$DEAD_FROM" -lt "$TURNS" ] || { echo "dead_from must be from 1 to turns - 1"; exit 2; }
+          fi
       - id: rt-src
         name: Token for the next step (contents)
         uses: termenbox/termenbox-ci/.github/actions/app-token@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
@@ -108,13 +118,30 @@ jobs:
           export TERMENBOX_DRILL_DIR="$RUNNER_TEMP/drill"
           trap 'rm -f "$TERMENBOX_DRILL_DIR/cfg/ship_credentials.json" "$TERMENBOX_DRILL_DIR/cfg/ship_settings.json"' EXIT
           export DRILL_TABS="$TABS" DRILL_TURNS="$TURNS" DRILL_TURN_PAUSE_S="$PAUSE"
-          [ -z "$DEAD_FROM" ] || export DRILL_DEAD_FROM="$DEAD_FROM"
+          [ "$DEAD_FROM" = none ] || export DRILL_DEAD_FROM="$DEAD_FROM"
           [ -z "$ARENA" ] || export MALLOC_ARENA_MAX="$ARENA"
-          echo "prefix: drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB"
+          echo "prefix: drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB, turns: $TURNS, dead_from: $DEAD_FROM"
           (cd src && cargo test --release -p termenbox-server --lib drill_load_to_the_real_bucket -- --ignored --nocapture --test-threads=1) > drill.log 2>&1
           rc=$?
           # libtest prints the test name without a newline, so the lines are matched anywhere; no result is a failure.
-          grep -q 'S3_DRILL_RESULT ' drill.log || rc=1
+          # Every turn must have run, and every tab must be acknowledged on each turn the store was up.
+          python3 -I - <<'PY' || rc=1
+          import json, os, sys
+          found = [l.split("S3_DRILL_RESULT ", 1)[1] for l in open("drill.log", errors="replace") if "S3_DRILL_RESULT " in l]
+          if not found:
+              sys.exit(1)
+          phases = json.loads(found[-1])["phases"]
+          turns = int(os.environ["TURNS"])
+          dead = os.environ["DEAD_FROM"]
+          up = turns if dead == "none" else int(dead)
+          short = [p["turn"] for p in phases[:up] if p["shortfall"]]
+          if len(phases) != turns or short:
+              print(f"failed: {len(phases)} of {turns} turns ran; tabs not acknowledged with the store up on turns {short}")
+              sys.exit(1)
+          if any(p["acknowledged_tabs"] for p in phases[up:]):
+              print("failed: tabs were acknowledged while the store should have been down")
+              sys.exit(1)
+          PY
           echo "exit=$rc" >> "$GITHUB_OUTPUT"
           { echo '```'; grep -ohE 'S3_DRILL_(RESULT|SHORTFALL) .*' drill.log; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q 'S3_DRILL_RESULT ' drill.log || echo "no result line: read the encrypted log"
@@ -123,9 +150,10 @@ jobs:
         env:
           LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
+          [ -n "$LOG_KEY" ] || { echo "no LOG_KEY: nothing is uploaded"; rm -f build.log drill.log; exit 1; }
           touch build.log drill.log
           cat build.log drill.log > all.log
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null
           rm -f build.log drill.log all.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
