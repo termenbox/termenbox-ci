@@ -2,7 +2,7 @@ name: Files bench
 
 # A one-shot harness for the Files tab (plan files-tab-midnight-commander 1.4, 3.3, 4.5, 5.2): it builds the release server and the
 # e2e bundle of one source ref, then runs e2e/files-huge.mjs (a 100000-entry folder, downloads) and e2e/files-tasks.mjs (keys, clicks
-# and milliseconds per task) against a real termenbox-server with the pinned tmux. Only the `bench` and `HUGE`/`TASKS` lines reach the
+# and milliseconds per task) against a real termenbox-server with the session daemon. Only the `bench` and `HUGE`/`TASKS` lines reach the
 # log; every build output goes to a file that is uploaded encrypted. Never add a pull_request trigger: a fork PR could change this
 # file and print the checkout.
 on:
@@ -50,24 +50,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-      # The tmux the owner runs is the pinned static build of the release, not the runner's apt tmux: take the one ci.yaml saved
-      # (same key as release-build.yaml) and build it only when it is not there.
-      - name: Restore the pinned tmux built by CI
-        id: tmux
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: tmux-x86_64-${{ hashFiles('src/.github/scripts/build-tmux.sh') }}
-      - name: Build the pinned tmux (pinned sources, static)
-        if: steps.tmux.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get install -y -qq bison musl-tools >/dev/null 2>&1
-          (cd src && .github/scripts/build-tmux.sh ../tmux-out) > tmux-build.log 2>&1 || { tail -5 tmux-build.log; exit 1; }
       - name: Build the release server and the e2e bundle (output withheld)
         id: build
         run: |
           set +e
-          (cd src && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p termenbox-server && pnpm install --frozen-lockfile && cd packages/client && pnpm run build && pnpm run e2e:build) > build.log 2>&1
+          (cd src && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release -p termenbox-server -p termenbox-mux && pnpm install --frozen-lockfile && cd packages/client && pnpm run build && pnpm run e2e:build) > build.log 2>&1
           echo "exit=$?" >> "$GITHUB_OUTPUT"
       - name: Run the scenarios (output withheld except the readings)
         id: bench
@@ -77,9 +64,8 @@ jobs:
           ROUNDS: ${{ inputs.rounds }}
         run: |
           set +e
-          export PATH="$PWD/tmux-out:$PATH"
           export TERMENBOX_BIN="$PWD/src/target/release/termenbox-server"
-          echo "runner: $(nproc) cores, load $(cut -d' ' -f1-3 /proc/loadavg), $(command -v tmux) $(tmux -V), $(google-chrome --version 2>/dev/null)"
+          echo "runner: $(nproc) cores, load $(cut -d' ' -f1-3 /proc/loadavg), $(google-chrome --version 2>/dev/null)"
           cd src/packages/client
           : > ../../../rows.txt
           rc=0
