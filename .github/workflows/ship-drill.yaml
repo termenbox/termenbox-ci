@@ -3,7 +3,7 @@ name: Ship drill
 # The load drill of the session shipper against the real R2 bucket (source plan hosted-agents, steps S.2c and S.3): N tabs
 # end turns of 1 MiB, optionally with the store down from one turn on, and the memory of the process is read per turn.
 # Only the result line (counts, times, memory) reaches the log; every build and test output goes to an encrypted
-# artifact. The bucket key is given to the run step alone, after the build. Dispatch only: never add a pull_request
+# artifact. The bucket key is given to one step after the build, which writes it to a file the run step reads and removes. Dispatch only: never add a pull_request
 # trigger, a fork PR could change this file and print the checkout or the key.
 on:
   workflow_dispatch:
@@ -68,8 +68,8 @@ jobs:
           set +e
           (cd src && cargo test --release -p termenbox-server --lib --no-run) > build.log 2>&1
           echo "exit=$?" >> "$GITHUB_OUTPUT"
-      - name: Run the drill
-        id: drill
+      - name: Write the drill settings and the key (the only step that sees the secrets)
+        id: cfg
         if: steps.build.outputs.exit == '0'
         env:
           R2_ACCESS_KEY: ${{ secrets.R2_SHIP_ACCESS_KEY }}
@@ -77,16 +77,10 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_SHIP_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_SHIP_BUCKET }}
           R2_REGION: ${{ secrets.R2_SHIP_REGION }}
-          TABS: ${{ inputs.tabs }}
-          TURNS: ${{ inputs.turns }}
-          DEAD_FROM: ${{ inputs.dead_from }}
-          PAUSE: ${{ inputs.pause }}
-          ARENA: ${{ inputs.arena }}
         run: |
-          set +e
+          set -e
           export TERMENBOX_DRILL_DIR="$RUNNER_TEMP/drill"
           mkdir -p "$TERMENBOX_DRILL_DIR/cfg"
-          trap 'rm -f "$TERMENBOX_DRILL_DIR/cfg/ship_credentials.json" "$TERMENBOX_DRILL_DIR/cfg/ship_settings.json"' EXIT
           # A prefix of this run alone, never the dogfood prefix.
           export PREFIX="drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           python3 -I - <<'PY'
@@ -100,15 +94,30 @@ jobs:
                                        "region": os.environ["R2_REGION"], "prefix": os.environ["PREFIX"],
                                        "credentials_file": cfg + "ship_credentials.json", "excluded_workspaces": []})
           PY
-          unset R2_ACCESS_KEY R2_SECRET_KEY R2_ENDPOINT R2_BUCKET R2_REGION
+      - name: Run the drill
+        id: drill
+        if: steps.cfg.outcome == 'success'
+        env:
+          TABS: ${{ inputs.tabs }}
+          TURNS: ${{ inputs.turns }}
+          DEAD_FROM: ${{ inputs.dead_from }}
+          PAUSE: ${{ inputs.pause }}
+          ARENA: ${{ inputs.arena }}
+        run: |
+          set +e
+          export TERMENBOX_DRILL_DIR="$RUNNER_TEMP/drill"
+          trap 'rm -f "$TERMENBOX_DRILL_DIR/cfg/ship_credentials.json" "$TERMENBOX_DRILL_DIR/cfg/ship_settings.json"' EXIT
           export DRILL_TABS="$TABS" DRILL_TURNS="$TURNS" DRILL_TURN_PAUSE_S="$PAUSE"
           [ -z "$DEAD_FROM" ] || export DRILL_DEAD_FROM="$DEAD_FROM"
           [ -z "$ARENA" ] || export MALLOC_ARENA_MAX="$ARENA"
-          echo "prefix: $PREFIX, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB"
+          echo "prefix: drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB"
           (cd src && cargo test --release -p termenbox-server --lib drill_load_to_the_real_bucket -- --ignored --nocapture --test-threads=1) > drill.log 2>&1
-          echo "exit=$?" >> "$GITHUB_OUTPUT"
-          { echo '```'; grep -E '^S3_DRILL_(RESULT|SHORTFALL) ' drill.log; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -q '^S3_DRILL_RESULT ' drill.log || echo "no result line: read the encrypted log"
+          rc=$?
+          # libtest prints the test name without a newline, so the lines are matched anywhere; no result is a failure.
+          grep -q 'S3_DRILL_RESULT ' drill.log || rc=1
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          { echo '```'; grep -ohE 'S3_DRILL_(RESULT|SHORTFALL) .*' drill.log; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q 'S3_DRILL_RESULT ' drill.log || echo "no result line: read the encrypted log"
       - name: Encrypt logs
         if: always()
         env:
