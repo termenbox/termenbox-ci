@@ -82,13 +82,14 @@ jobs:
       # The tmux the owner runs is the pinned static build of the release (see Mux bench): take the one ci.yaml saved.
       - name: Restore the pinned tmux built by CI
         id: tmux
-        if: inputs.variant != 'frames'
+        # Only a ref from before tmux was removed has the script; a later ref needs no tmux.
+        if: inputs.variant != 'frames' && hashFiles('src/.github/scripts/build-tmux.sh') != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmux-out
           key: tmux-x86_64-${{ hashFiles('src/.github/scripts/build-tmux.sh') }}
       - name: Build the pinned tmux (pinned sources, static)
-        if: inputs.variant != 'frames' && steps.tmux.outputs.cache-hit != 'true'
+        if: steps.tmux.conclusion == 'success' && steps.tmux.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y -qq bison musl-tools >/dev/null 2>&1
           (cd src && .github/scripts/build-tmux.sh ../tmux-out) > tmux-build.log 2>&1 || { tail -5 tmux-build.log; exit 1; }

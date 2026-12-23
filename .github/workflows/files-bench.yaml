@@ -10,7 +10,7 @@ on:
     inputs:
       ref:
         description: Source ref to measure (a branch, tag or sha of termenbox-source)
-        default: feat/file-manager-2
+        default: develop
       which:
         description: Scenarios to run, a list of huge-list, huge-transfer, tasks-ops, tasks-transfer, budget
         default: 'huge-list,tasks-ops,huge-transfer,tasks-transfer'

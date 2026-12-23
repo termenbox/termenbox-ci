@@ -40,7 +40,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.rt-issues.outputs.token }}
           GH_REPO: termenbox/termenbox-source
-          GITHUB_TOKEN: ${{ steps.rt-issues.outputs.token }}
         run: |
           behind="$(.github/scripts/check-pins.sh --images)"
           if [ -z "$behind" ]; then echo "all pins are current"; exit 0; fi
