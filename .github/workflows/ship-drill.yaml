@@ -45,9 +45,12 @@ jobs:
         env:
           ALL: ${{ inputs.tabs }}${{ inputs.turns }}${{ inputs.pause }}${{ inputs.arena }}
           TURNS: ${{ inputs.turns }}
+          PAUSE: ${{ inputs.pause }}
           DEAD_FROM: ${{ inputs.dead_from }}
         run: |
           case "$ALL" in *[!0-9]*) echo "tabs, turns, pause and arena must be digits"; exit 2;; esac
+          # An empty pause would read as 0 in the test: an outage of no length.
+          [ -n "$PAUSE" ] || { echo "pause must be a number of seconds"; exit 2; }
           # One turn with the store up is what shows the key and the bucket work.
           [ -n "$TURNS" ] && [ "$TURNS" -ge 1 ] || { echo "turns must be at least 1"; exit 2; }
           if [ "$DEAD_FROM" != none ]; then
@@ -120,7 +123,7 @@ jobs:
           export DRILL_TABS="$TABS" DRILL_TURNS="$TURNS" DRILL_TURN_PAUSE_S="$PAUSE"
           [ "$DEAD_FROM" = none ] || export DRILL_DEAD_FROM="$DEAD_FROM"
           [ -z "$ARENA" ] || export MALLOC_ARENA_MAX="$ARENA"
-          echo "prefix: drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB, turns: $TURNS, dead_from: $DEAD_FROM"
+          echo "prefix: drill-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}, runner: $(nproc) cores, $(free -m | awk '/^Mem/{print $2}') MB, turns: $TURNS, dead_from: $DEAD_FROM, pause_s: $PAUSE, arena: ${ARENA:-default}" | tee -a "$GITHUB_STEP_SUMMARY"
           (cd src && cargo test --release -p termenbox-server --lib drill_load_to_the_real_bucket -- --ignored --nocapture --test-threads=1) > drill.log 2>&1
           rc=$?
           # libtest prints the test name without a newline, so the lines are matched anywhere; no result is a failure.
