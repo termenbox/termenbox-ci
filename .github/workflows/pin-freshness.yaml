@@ -1,7 +1,7 @@
 name: Pin Freshness
 
-# The bundled tmux is built from pinned sources, so security releases reach users only when a pin moves.
-# Weekly, compare the pins in build-tmux.sh with the upstream release feeds and open one issue per newer release.
+# The base images are pinned by digest, so their security releases reach users only when a pin moves.
+# Weekly, compare the pins in docker/ with what each tag resolves to and open one issue per newer release.
 on:
   schedule:
     - cron: '41 4 * * 1'
@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   pins:
-    name: Check tmux, libevent, ncurses and image pins
+    name: Check image pins
     runs-on: ubuntu-latest
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -40,9 +40,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.rt-issues.outputs.token }}
           GH_REPO: termenbox/termenbox-source
-          GITHUB_TOKEN: ${{ steps.rt-issues.outputs.token }}
         run: |
-          behind="$({ .github/scripts/check-pins.sh; .github/scripts/check-pins.sh --images; })"
+          behind="$(.github/scripts/check-pins.sh --images)"
           if [ -z "$behind" ]; then echo "all pins are current"; exit 0; fi
           printf '%s\n' "$behind" | while IFS="$(printf '\t')" read -r name pinned latest url; do
             title="pin-freshness: $name $latest is out (pinned $pinned)"
@@ -52,10 +51,10 @@ jobs:
             fi
             gh issue create --title "$title" --body "The weekly pin check (decision 0119) found a newer $name release.
 
-          - Pinned in the source (\`.github/scripts/build-tmux.sh\` or \`docker/\`): $pinned
+          - Pinned in the source (\`docker/\`): $pinned
           - Latest upstream: $latest ($url)
 
-          Read the release notes for security fixes, then move the version and sha256 pin together in a reviewed change. A pin bump is a patch release of termenbox."
+          Read the release notes for security fixes, then move the tag and digest pin together in a reviewed change. A pin bump is a patch release of termenbox."
           done
 
       - if: always()
