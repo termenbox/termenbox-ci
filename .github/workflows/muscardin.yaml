@@ -4,6 +4,8 @@ name: Muscardin
 # prints is public, so a script prints no file of the repository it was checked out from and no key, and this workflow
 # uploads no artifact and keeps no cache of it. Dispatch only: never add a pull_request trigger.
 #
+# Create both environments, with the rules below, BEFORE adding any secret: GitHub creates a missing environment by itself
+# when a job names it, with no reviewer and no branch rule.
 # Environment `muscardin` (deployment branch: main): MUSCARDIN_DEPLOY_KEY, a read-only deploy key of the repository;
 # MUSCARDIN_IMAGES_TOKEN, a token that can write to termenbox/muscardin-images and nothing else.
 # Environment `muscardin-signing` (deployment branch: main, the owner as required reviewer): MUSCARDIN_SIGNING_KEY, an
@@ -81,9 +83,13 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, sys
+          def unique(pairs):
+              if len(dict(pairs)) != len(pairs):
+                  sys.exit("the manifest repeats a JSON key")
+              return dict(pairs)
           m = os.environ["MANIFEST"]
-          if len(m) > 4096 or not m.isascii() or not m.isprintable() or not isinstance(json.loads(m), dict):
-              sys.exit("the manifest must be one line of printable ASCII holding a JSON object")
+          if len(m) > 1024 or not m.isascii() or not m.isprintable() or not isinstance(json.loads(m, object_pairs_hook=unique), dict):
+              sys.exit("the manifest must be one line of at most 1024 printable ASCII characters holding a JSON object")
           PY
       - name: Sign the manifest
         env:

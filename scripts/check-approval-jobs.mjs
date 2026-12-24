@@ -6,9 +6,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 
 export const EXEMPT = new Set(["check-deploy-token-scope.yaml", "secret-check.yaml", "token-check.yaml"]);
-// muscardin and muscardin-signing belong to muscardin.yaml, not to a release channel: the first has no reviewer, the second
-// has its own, and a run of that workflow starts only one of its two jobs, so it still asks for one review at most.
-const PLAIN = /^(site|cloud|docs|smoke|nightly|security|canary|drill|muscardin|muscardin-signing)$/;
+const PLAIN = /^(site|cloud|docs|smoke|nightly|security|canary|drill)$/;
+// Environments exempt in one workflow only. muscardin and muscardin-signing are not release channels: the first has no
+// reviewer, the second has its own, and a run of muscardin.yaml starts only one of its two jobs, so one review at most.
+const OWN = { "muscardin.yaml": new Set(["muscardin", "muscardin-signing"]) };
 
 export function parseJobs(text) {
   const lines = text.split("\n");
@@ -45,7 +46,7 @@ export function parseJobs(text) {
 const isApproval = (j) => j.env !== null && /^approve-/.test(j.env);
 const needsChannel = (j) => j.env !== null && !isApproval(j) && !PLAIN.test(j.env) && !/^['"]?$/.test(j.env);
 
-export function approvalProblems(text) {
+export function approvalProblems(text, file = "") {
   const out = [];
   const jobs = parseJobs(text);
   const byName = new Map(jobs.map((j) => [j.name, j]));
@@ -68,7 +69,7 @@ export function approvalProblems(text) {
     seen.add(n);
     return isApproval(d) || reaches(d, seen);
   });
-  for (const j of jobs) if (needsChannel(j) && !reaches(j)) out.push([j.line, j.name, "uses a channel Environment without needing an approval job"]);
+  for (const j of jobs) if (needsChannel(j) && !OWN[file]?.has(j.env) && !reaches(j)) out.push([j.line, j.name, "uses a channel Environment without needing an approval job"]);
   return out;
 }
 
@@ -77,7 +78,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   let bad = 0;
   for (const f of readdirSync(dir)) {
     if (EXEMPT.has(f)) continue;
-    for (const [line, job, msg] of approvalProblems(readFileSync(new URL(f, dir), "utf8"))) { console.log(`${f}:${line}: job ${job} ${msg}`); bad++; }
+    for (const [line, job, msg] of approvalProblems(readFileSync(new URL(f, dir), "utf8"), f)) { console.log(`${f}:${line}: job ${job} ${msg}`); bad++; }
   }
   process.exit(bad ? 1 : 0);
 }
