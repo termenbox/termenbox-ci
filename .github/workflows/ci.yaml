@@ -967,6 +967,12 @@ jobs:
 
       # The client imports the generated Tenon module (packages/tenon/pkg) on the Tenon branches; this job holds no deploy credential,
       # so the toolchain may run here. A ref without the action (develop and master until Tenon lands) skips it.
+      # The Firefox and WebKit legs run in the CI image, which has no C linker: `cargo install wasm-pack` in the action below
+      # stops with "linker `cc` not found". The Chromium leg runs on the runner, which has one.
+      - name: Install a C linker for the wasm toolchain (container legs)
+        if: matrix.engine != 'chromium' && hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
+        run: command -v cc >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev; }
+
       - if: hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
         uses: ./.github/actions/tenon-wasm
 
