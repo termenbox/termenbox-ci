@@ -1,0 +1,101 @@
+name: Muscardin
+# Runs one script under ci/ of termenbox/muscardin, at a given commit, on a hosted runner with /dev/kvm; or, in a
+# separate run, signs one manifest after the owner's approval. This repository's logs are public: whatever a script
+# prints is public, so a script prints no file of the repository it was checked out from and no key, and this workflow
+# uploads no artifact and keeps no cache of it. Dispatch only: never add a pull_request trigger.
+#
+# Environment `muscardin` (deployment branch: main): MUSCARDIN_DEPLOY_KEY, a read-only deploy key of the repository;
+# MUSCARDIN_IMAGES_TOKEN, a token that can write to termenbox/muscardin-images and nothing else.
+# Environment `muscardin-signing` (deployment branch: main, the owner as required reviewer): MUSCARDIN_SIGNING_KEY, an
+# SSH private key without a passphrase.
+run-name: "Muscardin ${{ inputs.manifest != '' && format('sign {0}', inputs.manifest) || format('{0} at {1}', inputs.script, inputs.ref) }} [${{ inputs.id }}]"
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit of termenbox/muscardin to run
+        default: master
+      script:
+        description: Script to run, ci/<name>.sh
+        default: ''
+      manifest:
+        description: One line of JSON to sign; nothing is run when this is set
+        default: ''
+      id:
+        description: Marker that lets the dispatcher find its run
+        default: ''
+
+permissions: {}
+
+jobs:
+  run:
+    if: inputs.manifest == ''
+    runs-on: ubuntu-latest
+    environment: muscardin
+    timeout-minutes: 120
+    steps:
+      - name: Check the inputs
+        env:
+          REF: ${{ inputs.ref }}
+          SCRIPT: ${{ inputs.script }}
+          LC_ALL: C
+        run: |
+          case "$REF" in ''|-*|/*|*..*|*[!A-Za-z0-9._/-]*) echo "bad ref"; exit 2;; esac
+          case "$SCRIPT" in ci/*.sh) ;; *) echo "script must be ci/<name>.sh"; exit 2;; esac
+          case "${SCRIPT#ci/}" in .*|*[!A-Za-z0-9._-]*) echo "script must be ci/<name>.sh"; exit 2;; esac
+      - name: Open /dev/kvm to the runner user
+        run: |
+          [ -c /dev/kvm ] || { echo "this runner has no /dev/kvm"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then echo "/dev/kvm is not usable"; exit 1; fi
+      - name: Check out the ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: termenbox/muscardin
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.MUSCARDIN_DEPLOY_KEY }}
+          persist-credentials: false
+          path: muscardin
+      - name: Run the script
+        working-directory: muscardin
+        env:
+          SCRIPT: ${{ inputs.script }}
+          MUSCARDIN_IMAGES_TOKEN: ${{ secrets.MUSCARDIN_IMAGES_TOKEN }}
+        run: |
+          if [ ! -f "$SCRIPT" ] || [ -L "$SCRIPT" ] || [ -L ci ]; then echo "no such script at this ref"; exit 2; fi
+          sh "$SCRIPT"
+
+  # Runs no code of any other repository: no checkout, only the steps written here.
+  sign:
+    if: inputs.manifest != ''
+    runs-on: ubuntu-latest
+    environment: muscardin-signing
+    timeout-minutes: 5
+    steps:
+      - name: Check the manifest
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys
+          m = os.environ["MANIFEST"]
+          if len(m) > 4096 or not m.isascii() or not m.isprintable() or not isinstance(json.loads(m), dict):
+              sys.exit("the manifest must be one line of printable ASCII holding a JSON object")
+          PY
+      - name: Sign the manifest
+        env:
+          SIGNING_KEY: ${{ secrets.MUSCARDIN_SIGNING_KEY }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          set +x
+          [ -n "$SIGNING_KEY" ] || { echo "MUSCARDIN_SIGNING_KEY is not set"; exit 1; }
+          cd "$RUNNER_TEMP"
+          trap 'rm -f signing.key' EXIT
+          (umask 077; printf '%s\n' "$SIGNING_KEY" > signing.key)
+          printf '%s\n' "$MANIFEST" > manifest.json
+          ssh-keygen -Y sign -q -n muscardin-image -f signing.key manifest.json
+          # The signed file is the manifest followed by one newline.
+          { echo '```'; cat manifest.json manifest.json.sig; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

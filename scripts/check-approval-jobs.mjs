@@ -6,7 +6,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 
 export const EXEMPT = new Set(["check-deploy-token-scope.yaml", "secret-check.yaml", "token-check.yaml"]);
-const PLAIN = /^(site|cloud|docs|smoke|nightly|security|canary|drill)$/;
+// muscardin and muscardin-signing belong to muscardin.yaml, not to a release channel: the first has no reviewer, the second
+// has its own, and a run of that workflow starts only one of its two jobs, so it still asks for one review at most.
+const PLAIN = /^(site|cloud|docs|smoke|nightly|security|canary|drill|muscardin|muscardin-signing)$/;
 
 export function parseJobs(text) {
   const lines = text.split("\n");
