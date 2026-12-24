@@ -439,6 +439,62 @@ jobs:
           name: native-${{ strategy.job-index }}
           status: ${{ job.status }}
 
+  android:
+    name: Android wrapper (compile, unit tests)
+    needs: changes
+    if: inputs.repeat-script == '' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # `cap sync` writes the Gradle plugin projects the app depends on. The tests read no web asset, so a stub page
+      # stands in for the client build.
+      - name: Sync the Capacitor plugins
+        run: |
+          mkdir -p packages/client/dist
+          printf '<!doctype html><html><head></head><body></body></html>\n' > packages/client/dist/index.html
+          pnpm --filter termenbox-native exec cap sync android
+
+      # Compiles every Java source of the app (plugins and MainActivity included) and runs its JUnit tests.
+      - name: Test the Android app
+        working-directory: packages/native/android
+        run: ./gradlew --no-daemon testReleaseUnitTest
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        with:
+          name: android-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
   rust-lint:
     name: Rust (fmt, clippy)
     needs: changes
@@ -1996,7 +2052,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() && inputs.repeat-script == '' }}
-    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer, container-installer]
+    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer, container-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
