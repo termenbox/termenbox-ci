@@ -596,6 +596,11 @@ jobs:
         if: hashFiles('scripts/quarantine.mjs') != ''
         run: node scripts/quarantine.mjs lint
 
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts
+        if: hashFiles('scripts/ssh-fixture.sh') != ''
+        run: sh scripts/ssh-fixture.sh
+
       - name: Run tests
         run: |
           skip=""
@@ -686,6 +691,11 @@ jobs:
         with:
           shared-key: rust-test
           save-if: 'false'
+
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts
+        if: hashFiles('scripts/ssh-fixture.sh') != '' && steps.list.outputs.count != '0'
+        run: sh scripts/ssh-fixture.sh
 
       - name: Run the quarantined tests (up to 3 attempts)
         if: steps.list.outputs.count != '0'
