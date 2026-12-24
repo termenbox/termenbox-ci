@@ -120,6 +120,11 @@ jobs:
           sparse-checkout: scripts/shuffle-seeds.mjs
           sparse-checkout-cone-mode: false
 
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts
+        if: hashFiles('scripts/ssh-fixture.sh') != ''
+        run: sh scripts/ssh-fixture.sh
+
       # Built the usual way so the restored cache serves it; only the steps below set the variable that lets stable libtest shuffle.
       - name: Build the tests
         run: cargo test --workspace --lib --bins --tests --no-run
