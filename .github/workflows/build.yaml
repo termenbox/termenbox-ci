@@ -42,13 +42,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts (output withheld)
+        if: hashFiles('src/scripts/ssh-fixture.sh') != ''
+        working-directory: src
+        run: sh scripts/ssh-fixture.sh > ../build.log 2>&1
       - name: Build and test (output withheld)
         id: run
         working-directory: src
         run: |
           set +e
           { cargo build --workspace --release && cargo test --workspace \
-            && pnpm install --frozen-lockfile && pnpm -r build && pnpm -r test; } > ../build.log 2>&1
+            && pnpm install --frozen-lockfile && pnpm -r build && pnpm -r test; } >> ../build.log 2>&1
           echo "exit=$?" >> "$GITHUB_OUTPUT"
       - name: Encrypt log
         if: always()
