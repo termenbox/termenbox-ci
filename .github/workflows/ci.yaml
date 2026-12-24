@@ -475,6 +475,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # The launcher icons and splash are not committed, and resource linking needs them.
+      - name: Generate the icons and splash from assets/icon.svg
+        run: pnpm --filter termenbox-native run build:assets
+
       # `cap sync` writes the Gradle plugin projects the app depends on. The tests read no web asset, so a stub page
       # stands in for the client build.
       - name: Sync the Capacitor plugins
@@ -485,6 +489,7 @@ jobs:
 
       # Compiles every Java source of the app (plugins and MainActivity included) and runs its JUnit tests.
       - name: Test the Android app
+        id: android-test
         working-directory: packages/native/android
         run: ./gradlew --no-daemon testReleaseUnitTest
 
