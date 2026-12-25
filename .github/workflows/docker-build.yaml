@@ -130,6 +130,8 @@ jobs:
             # also receives pushes to the development branch) builds and pushes nothing.
             echo "::notice::$TB_EVENT builds no image"; run=false
           fi
+          # The container images are retired: every run builds and pushes nothing and reports success.
+          run=false
           {
             if [ "$TB_EVENT" = pull_request ]; then channel=""; fi
             echo "run=$run"; echo "channel=$channel"; echo "version=$version"; echo "sha=$SHA"

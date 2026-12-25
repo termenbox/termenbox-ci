@@ -169,97 +169,6 @@ jobs:
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
-  # The image is built by a job of this workflow that calls docker-build.yaml beside `build`: GitHub does not start a
-  # workflow for a tag its own token created, and a second run would need its own approvals. The job after it reads the
-  # digests of the finished tag once; a dry run builds and pushes no image.
-  docker:
-    name: Image
-    if: inputs.publish
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    uses: ./.github/workflows/docker-build.yaml
-    secrets: inherit
-    with:
-      sha: ${{ inputs.sha }}
-      version: ${{ inputs.version }}
-      tags: ${{ inputs.docker_tags }}
-      channel: ${{ inputs.channel }}
-
-  # Records the digests the signed manifest will name, from the tag the job above pushed. It holds no secret but the
-  # registry login. The manifest job needs this one, so a failed image build leaves it skipped and nothing is published.
-  image:
-    name: Image digests
-    needs: [build, docker]
-    if: inputs.publish
-    environment: ${{ inputs.channel }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: read
-    outputs:
-      fail: ${{ steps.finish.outputs.summary }}
-    steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
-
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
-        with:
-          sha: ${{ github.event.client_payload.sha }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ vars.GHCR_USER || 'termenbox' }}
-          password: ${{ secrets.GHCR_TOKEN }}
-      - name: Read the digests of this version's image
-        env:
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ inputs.sha }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox:${VERSION}" image-digests.json --commit "$SHA" --run-id "$RUN_ID"
-          # the EE image exists only for a commit with the EE package (docker-build.yaml builds it then)
-          if [ -d packages/server-ee ]; then
-            python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox-ee:${VERSION}" image-digests-ee.json --commit "$SHA" --run-id "$RUN_ID"
-          fi
-
-      # Each image reports the edition it is: the free image `free`, the EE image `ee`. A tag that swapped them would
-      # hand a free box the EE binary at its next container update.
-      - name: Gate - each image reports its edition
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          # a commit from before the edition split has no `edition` command and no EE image
-          [ -d packages/server-ee ] || exit 0
-          test "$(docker run --rm "ghcr.io/termenbox/termenbox:${VERSION}" termenbox-server edition)" = free
-          test "$(docker run --rm "ghcr.io/termenbox/termenbox-ee:${VERSION}" termenbox-server edition)" = ee
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-image
-          path: |
-            image-digests.json
-            image-digests-ee.json
-          retention-days: 7
-
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
-        with:
-          key: ${{ secrets.LOG_KEY }}
-          name: image-${{ strategy.job-index }}
-          status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.GHCR_TOKEN }}
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
-
   # The manifest is written, signed, checked, published and deployed by five jobs so that no job runs code it does not
   # need while it holds a credential:
   #   manifest  source scripts, no Environment, no secret of a channel: writes the unsigned manifest
@@ -269,9 +178,7 @@ jobs:
   #   deploy    Cloudflare credentials: the client of the channel
   manifest:
     name: Manifest
-    needs: [build, image]
-    # The image job is skipped for a dry run; anything else that skipped or failed must stop here.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.image.result == 'success' || needs.image.result == 'skipped') }}
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
