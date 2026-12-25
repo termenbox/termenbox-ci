@@ -1048,10 +1048,12 @@ jobs:
           set +e
           # A commit from before the meter has no script: nothing to read.
           [ -f e2e/decision-speed.mjs ] || { echo "meter: not in this commit"; exit 0; }
-          node e2e/suite.mjs decision-speed > "$RUNNER_TEMP/meter.out" 2>> "$RUNNER_TEMP/quiet.log"
-          rc=$?
-          cat "$RUNNER_TEMP/meter.out" >> "$RUNNER_TEMP/quiet.log"
-          grep -E '^meter [A-Za-z0-9_=. -]+$' "$RUNNER_TEMP/meter.out" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Streamed line by line, so a job that times out has printed what it read.
+          node e2e/suite.mjs decision-speed 2>> "$RUNNER_TEMP/quiet.log" \
+            | tee -a "$RUNNER_TEMP/quiet.log" \
+            | grep --line-buffered -E '^meter [A-Za-z0-9_=. -]+$' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
           exit "$rc"
 
       - if: always()
