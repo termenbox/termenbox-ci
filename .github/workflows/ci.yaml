@@ -1774,6 +1774,14 @@ jobs:
           manifest-path: packages/server-ee/Cargo.toml
           command: check licenses advisories
 
+      # The SSH crate the native apps carry (R177): russh and its set are in no server binary, so the two checks above
+      # do not reach them. The source's deny.toml names the app targets. A branch from before the crate has none.
+      - if: hashFiles('packages/ssh/Cargo.toml') != ''
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: packages/ssh/Cargo.toml
+          command: check licenses advisories
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
