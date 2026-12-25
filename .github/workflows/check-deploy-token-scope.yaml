@@ -32,9 +32,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -48,7 +48,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: scope-${{ strategy.job-index }}
