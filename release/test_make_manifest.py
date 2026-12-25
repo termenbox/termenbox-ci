@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for make_manifest.py: URLs come from the channel and the version, the tag only names the mirror release."""
+"""Tests for make_manifest.py: URLs come from the channel and the version, the tag only names the mirror copy."""
 import json
 import subprocess
 import sys
@@ -46,12 +46,14 @@ class MakeManifest(unittest.TestCase):
         for entry in (*m["binaries"].values(), *m["tmux"].values(), *m["tmux_notices"].values()):
             self.assertTrue(entry["url"].startswith("https://dl.termenbox.dev/nightly/0.1.36-nightly.20261022/"), entry["url"])
             self.assertNotIn("v2026.10.22-nightly", entry["url"])
+            self.assertEqual(entry["mirror_url"], "https://github.com/termenbox/termenbox/releases/download/v2026.10.22-nightly/" + entry["url"].rsplit("/", 1)[1])
 
     def test_a_base_url_replaces_the_download_address_for_test_releases(self):
         run, m = build("9.0.1", "--base-url", "file:///release2/")
         self.assertEqual(run.returncode, 0, run.stderr)
         for entry in (*m["binaries"].values(), *m["tmux"].values(), *m["tmux_notices"].values()):
             self.assertTrue(entry["url"].startswith("file:///release2/"), entry["url"])
+            self.assertNotIn("mirror_url", entry)
         self.assertEqual(m["binaries"]["x86_64"]["url"], "file:///release2/termenbox-server-x86_64-linux")
 
     def test_prereleases_validate_and_junk_is_refused(self):
@@ -76,7 +78,7 @@ class MakeManifest(unittest.TestCase):
             self.assertEqual(e["edition"], "ee")
             self.assertEqual(e["url"], f"https://dl.termenbox.dev/stable/1.2.3/termenbox-server-ee-{arch}-linux")
         for e in m["binaries"].values():
-            self.assertEqual(set(e), {"url", "sha256"})
+            self.assertEqual(set(e), {"url", "mirror_url", "sha256"})
         self.assertNotIn("binaries_ee", build("1.2.3")[1])
 
     def test_an_ee_edition_with_one_architecture_is_refused(self):

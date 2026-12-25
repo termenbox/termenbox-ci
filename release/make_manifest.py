@@ -4,10 +4,10 @@
 usage: make_manifest.py VERSION ASSET_DIR OUT [--channel stable|beta|nightly] [--tag TAG] [--base-url URL] [--freeze] [--notes TEXT] [--no-tmux] [--image-digests FILE] [--image-digests-ee FILE]
 
 VERSION is the manifest version, full SemVer with an optional prerelease (1.2.3, 1.2.3-beta.1,
-1.2.3-nightly.20261022). --tag names the mirror release the same files are copied to (default v<VERSION>); it is printed, and no
-longer part of any address, because the assets are served from the project host. --base-url
+1.2.3-nightly.20261022). --tag names the mirror release the same files are copied to (default v<VERSION>); each asset names its copy there as
+"mirror_url", which an installer uses when the download host does not answer. --base-url
 (installer tests only) replaces the whole download address with URL, so a test release can be fetched from a
-file:// directory. --channel (default stable) is signed into the manifest.
+file:// directory; such a release has no mirror. --channel (default stable) is signed into the manifest.
 
 ASSET_DIR holds one file per architecture named termenbox-server-<arch>-linux (x86_64, aarch64). The manifest
 lists each with its download URL, https://dl.termenbox.dev/<channel>/<version>/<file>, and its SHA-256. CI signs the exact bytes
@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 BASE = "https://dl.termenbox.dev"
+MIRROR = "https://github.com/termenbox/termenbox/releases/download"
 ARCHES = ("x86_64", "aarch64")
 CHANNELS = ("stable", "beta", "nightly")
 SEMVER = re.compile(
@@ -43,13 +44,15 @@ SEMVER = re.compile(
 TMUX_NOTICES = ("tmux-COPYING", "tmux-libevent-LICENSE", "tmux-ncurses-COPYING")
 
 
-def entry(base, path, edition=None):
+def entry(base, mirror, path, edition=None):
     if not path.is_file():
         sys.exit(f"missing {path}")
     found = {
         "url": f"{base}/{path.name}",
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
+    if mirror:
+        found["mirror_url"] = f"{mirror}/{path.name}"
     return {**found, "edition": edition} if edition else found
 
 
@@ -88,14 +91,15 @@ def main(argv):
         sys.exit(f"channel must be one of {', '.join(CHANNELS)}, got {channel!r}")
     tag = tag or f"v{version}"
     base = base_url.rstrip("/") if base_url else f"{BASE}/{channel}/{version}"
-    binaries = {arch: entry(base, asset_dir / f"termenbox-server-{arch}-linux") for arch in ARCHES}
+    mirror = None if base_url else f"{MIRROR}/{tag}"
+    binaries = {arch: entry(base, mirror, asset_dir / f"termenbox-server-{arch}-linux") for arch in ARCHES}
     manifest = {"version": version, "channel": channel, "freeze": freeze, "issued_at": int(time.time()), "notes": notes, "binaries": binaries}
     if with_tmux:
-        manifest["tmux"] = {arch: entry(base, asset_dir / f"tmux-{arch}-linux") for arch in ARCHES}
-        manifest["tmux_notices"] = {name: entry(base, asset_dir / name) for name in TMUX_NOTICES}
+        manifest["tmux"] = {arch: entry(base, mirror, asset_dir / f"tmux-{arch}-linux") for arch in ARCHES}
+        manifest["tmux_notices"] = {name: entry(base, mirror, asset_dir / name) for name in TMUX_NOTICES}
     ee_files = {arch: asset_dir / f"termenbox-server-ee-{arch}-linux" for arch in ARCHES}
     if any(path.is_file() for path in ee_files.values()):
-        manifest["binaries_ee"] = {arch: entry(base, path, "ee") for arch, path in ee_files.items()}
+        manifest["binaries_ee"] = {arch: entry(base, mirror, path, "ee") for arch, path in ee_files.items()}
     if image_file:
         manifest["image"] = image_digests(image_file)
     if image_ee_file:
