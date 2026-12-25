@@ -3,7 +3,7 @@ run-name: "CI · ${{ github.event.client_payload.pr && format('PR #{0}', github.
 
 on:
   repository_dispatch:
-    types: [source-pushed, source-draft, source-ready]
+    types: [source-pushed, source-ready]
   workflow_dispatch:
     inputs:
       sha:
@@ -121,7 +121,7 @@ jobs:
       # a failed lookup, a list cut at 300 files, a merge that changed a file the base did not.
       - name: Read the shape of the update  # no-key-check: inline gh and jq text with the read-only files token; no source file runs in it
         id: shape
-        if: github.event.client_payload.event == 'pull_request' && github.event.client_payload.draft != 'true' && github.event.client_payload.before != ''
+        if: github.event.client_payload.event == 'pull_request' && github.event.client_payload.before != ''
         env:
           GH_TOKEN: ${{ steps.files-token.outputs.token }}
           SHA: ${{ github.event.client_payload.sha }}
@@ -162,11 +162,9 @@ jobs:
         env:
           EVENT: ${{ github.event.client_payload.event }}
           PR: ${{ github.event.client_payload.pr }}
-          DRAFT: ${{ github.event.client_payload.draft }}
           UPDATE_SMOKE: ${{ steps.shape.outputs.update_smoke }}
         run: |
-          if [ "$EVENT" = push ] || [ "$DRAFT" = true ]; then
-            # A push to a draft pull request runs the same smoke set (R171 2.1); the full set runs at ready and on each push after it.
+          if [ "$EVENT" = push ]; then
             # A push repeats the run its pull request passed: build, lint, unit tests and one Chromium leg, and the
             # `ci` status still posts. The other engines and the binaries run on the daily run.
             printf 'code=true\nscripted=true\nmedia=true\nserver=true\nclient=true\ninstaller=true\nsmoke=true\n' | tee -a "$GITHUB_OUTPUT"

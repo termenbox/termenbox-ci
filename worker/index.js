@@ -46,10 +46,11 @@ export function plan(event, p) {
     if (!pr || !["opened", "synchronize", "reopened", "ready_for_review"].includes(p.action)) return null;
     if (!isSource(pr.head.repo)) return null; // never a fork
     if (!BRANCHES.includes(pr.base.ref)) return null;
-    // draft and action ride in the payload: a draft runs the smoke set (ci.yaml), ready_for_review starts the full set (R171 2.1)
+    // A draft starts nothing (the owner, 2026-12-25; decision 0345): marking it ready starts the full set, and so does each push after that.
+    if (pr.draft === true) return null;
     // before is the head the push replaced, so ci can tell an update of the base from a change of the pull request (ci.yaml, update-smoke)
     const before = p.action === "synchronize" && /^[0-9a-f]{40}$/.test(p.before || "") ? p.before : "";
-    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), draft: pr.draft === true ? "true" : "false", action: p.action, before };
+    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), action: p.action, before };
   }
   if (event === "issue_comment") {
     if (p.action !== "created" || !p.issue) return null;
@@ -98,9 +99,7 @@ export function typesFor(cp, p) {
     return mayChangeImage(p) ? [...types, "source-image"] : types;
   }
   if (cp.event === "pull_request") {
-    // A push to a draft runs the smoke set of DECISION-0221 (source-draft); the full set runs once at ready (source-ready) and on
-    // each push after it (source-pushed), which is what every pull request ran before drafts were the first stop (R171 2.1).
-    if (cp.draft === "true") return ["source-draft"];
+    // ready_for_review starts the full set once (source-ready), each push after it sends source-pushed (R171 2.1).
     return [cp.action === "ready_for_review" ? "source-ready" : "source-pushed"];
   }
   return ["source-comment"];
