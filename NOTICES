@@ -11,6 +11,8 @@ dtolnay/rust-toolchain
   Licence: MIT OR Apache-2.0. https://github.com/dtolnay/rust-toolchain
 Swatinem/rust-cache
   Licence: LGPL-3.0. https://github.com/Swatinem/rust-cache
+docker/setup-buildx-action, docker/login-action, docker/build-push-action
+  Licence: Apache-2.0. https://github.com/docker
 hashicorp/setup-terraform
   Licence: MPL-2.0. https://github.com/hashicorp/setup-terraform
 

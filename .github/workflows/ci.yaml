@@ -665,9 +665,6 @@ jobs:
           skip=""
           if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
           cargo test --workspace -- $skip
-        env:
-          # The container updater's test uses the runner's Docker and a local registry.
-          TERMENBOX_E2E_DOCKER: "1"
 
       # The vendored engines are upstream plus the patch series in the repo: a hand edit of vendor/ or a lost patch fails here.
       # The engine-agreement differential run (avt against the Tenon engine) is part of `cargo test --workspace` above.
@@ -691,8 +688,6 @@ jobs:
       - if: failure()
         continue-on-error: true
         uses: termenbox/termenbox-ci/.github/actions/rerun-failed@317293bceadd62c36a7a28239fe2229c509b977d
-        env:
-          TERMENBOX_E2E_DOCKER: "1"
         with:
           kind: cargo
           status: ${{ job.status }}
@@ -760,7 +755,6 @@ jobs:
         if: steps.list.outputs.count != '0'
         env:
           LISTED: ${{ steps.list.outputs.count }}
-          TERMENBOX_E2E_DOCKER: "1"
         run: |
           only="$(node scripts/quarantine.mjs only rust)"
           attempt=1
