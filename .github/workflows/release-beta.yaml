@@ -3,7 +3,7 @@ run-name: "Release (beta) · ${{ github.event.client_payload.pr && format('PR #{
 
 # A tag vX.Y.Z-rc.N or vX.Y.Z-beta.N on master publishes a beta prerelease, signed by the beta key `b1`
 # from the `beta` environment, and moves channel-beta to it when it is the newest. It is never GitHub's "latest"
-# release, so the stable address releases/latest/download is untouched. The Docker tags come from docker-build.yaml.
+# release, so the stable address releases/latest/download is untouched.
 # Run by hand it does everything but publish, so the pipeline can be tested.
 
 on:
@@ -51,7 +51,6 @@ jobs:
       version: ${{ steps.g.outputs.version }}
       tag: ${{ steps.g.outputs.tag }}
       aliases: ${{ steps.g.outputs.aliases }}
-      docker_tags: ${{ steps.g.outputs.docker_tags }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
@@ -91,7 +90,6 @@ jobs:
             echo "run=true"; echo "publish=$publish"; echo "tag=$tag"
             echo "version=$(jq -r .version <<<"$plan")"
             echo "aliases=$(jq -r '.aliases | join(" ")' <<<"$plan")"
-            echo "docker_tags=$(jq -r '.docker_tags | join(" ")' <<<"$plan")"
           } >> "$GITHUB_OUTPUT"
       # No signing job runs unless this step passes.
       # It also runs on a dry run, so a stale or open review shows up before a real tag does.
@@ -151,12 +149,9 @@ jobs:
     permissions:
       contents: write
       deployments: write
-      id-token: write
-      packages: write
     uses: ./.github/workflows/release-build.yaml
     secrets: inherit
     with:
-      docker_tags: ${{ needs.gate.outputs.docker_tags }}
       channel: beta
       kid: b1
       version: ${{ needs.gate.outputs.version }}
