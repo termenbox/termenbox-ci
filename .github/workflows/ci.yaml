@@ -1035,6 +1035,11 @@ jobs:
 
       - run: chmod +x bin/termenbox-server*
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
       - name: Check the built pages
         run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
 
