@@ -33,10 +33,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
       - if: ${{ !cancelled() }}
-        uses: termenbox/termenbox-ci/.github/actions/post-status@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        uses: termenbox/termenbox-ci/.github/actions/post-status@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -45,7 +45,7 @@ jobs:
           state: pending
           description: running
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -59,7 +59,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/seal@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           name: go-getter-checks-${{ strategy.job-index }}
           status: ${{ job.status }}
@@ -72,10 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@12e337b0a82408b81d660c75f4aa3882cd6ae5a1
+        uses: termenbox/termenbox-ci/.github/actions/post-status@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
