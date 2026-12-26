@@ -65,14 +65,14 @@ export function raise(f, { head, base, read, intentText }) {
   return out;
 }
 
-/** Whether a later head shows the cited code gone (or, for removed code, back). Unreadable is not gone. */
+/** Whether a later head shows the cited code gone. Unreadable is not gone. Never asked about removed code. */
 function changedSince(f, { head, base, read }) {
   if (head === f.raisedAt) return false;
   if (f.code === undefined) return true; // missing behaviour: the referee's head citation is the evidence
   const now = read(head, f.file);
-  if (now === false) return f.base !== true;
+  if (now === false) return true;
   if (typeof now !== 'string') return false;
-  return f.base === true ? holds(now, f.code) : !holds(now, f.code);
+  return !holds(now, f.code);
 }
 
 /** An entry as `judge` wrote it; anything else means the store is damaged. */
@@ -129,7 +129,8 @@ export function judge({ open, findings, answers, head, base, read, intentText })
       let mark = f.valid && MARKS.includes(a.mark) ? a.mark : 'unsure';
       if (mark !== 'unsure' && !real) mark = 'unsure';
       if (mark === 'fixed') {
-        if (!f.security && c.base !== true && changedSince(f, { head, base, read })) { out.closed.push({ id: f.id, how: 'fixed', head }); continue; }
+        // text cannot tell that removed code is back, so only the owner clears such a finding
+        if (!f.security && f.base !== true && c.base !== true && changedSince(f, { head, base, read })) { out.closed.push({ id: f.id, how: 'fixed', head }); continue; }
       } else if (mark === 'refuted') {
         if (!f.confirmed && !f.security) { out.closed.push({ id: f.id, how: 'refuted', head }); continue; }
         f.mark = f.confirmed ? 'confirmed' : 'refuted';

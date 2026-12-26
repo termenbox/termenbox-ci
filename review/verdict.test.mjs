@@ -148,7 +148,7 @@ test('unchanged code never counts as changed, whatever the cited line is', () =>
     for (const base of [false, true]) {
       const open = judge({ open: [], findings: [f({ line: 3, base })], answers: [], head: 'r1', base: 'b', read: rd }).open;
       const out = judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line: 3 } }], head: 'r2', base: 'b', read: rd });
-      assert.equal(out.open.length, base ? 0 : 1, `${line} base=${base}`); // removed code that is back is fixed
+      assert.equal(out.open.length, 1, `${line} base=${base}`);
     }
   }
 });
@@ -169,4 +169,12 @@ test('a missing referee answer list, a half entry and a dropped security mark fa
 
 test('a null beside an answer without an id throws nothing', () => {
   assert.equal(run([], [f()], [{}, null]).open.length, 1);
+});
+
+test('a finding about removed code closes only on the owner\'s word', () => {
+  const rd = (sha) => ({ b: 'if (!ok)\nreturn;', r1: 'x', r2: 'x\nif (!ok)\nreturn;' })[sha];
+  const open = judge({ open: [], findings: [f({ base: true, line: 1 })], answers: [], head: 'r1', base: 'b', read: rd }).open;
+  const out = judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line: 2 } }], head: 'r2', base: 'b', read: rd });
+  assert.equal(out.open.length, 1);
+  assert.equal(clear(out.open, { head: 'r2', attestation: 'word-1' }).open.length, 0);
 });
