@@ -131,10 +131,6 @@
     {
       "id": "org-profile",
       "url": "https://github.com/termenbox"
-    },
-    {
-      "id": "container-image",
-      "url": "https://github.com/orgs/termenbox/packages/container/package/termenbox"
     }
   ],
   "sourceCalls": [

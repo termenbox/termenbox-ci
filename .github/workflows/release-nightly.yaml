@@ -51,7 +51,6 @@ jobs:
       tag: ${{ steps.s.outputs.tag }}
       version: ${{ steps.s.outputs.version }}
       aliases: ${{ steps.s.outputs.aliases }}
-      docker_tags: ${{ steps.s.outputs.docker_tags }}
       publish: ${{ steps.s.outputs.publish }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
@@ -124,7 +123,6 @@ jobs:
             echo "run=true"; echo "sha=$sha"; echo "publish=$publish"; echo "tag=$tag"
             echo "version=$(jq -r .version <<<"$plan")"
             echo "aliases=$(jq -r '.aliases | join(" ")' <<<"$plan")"
-            echo "docker_tags=$(jq -r '.docker_tags | join(" ")' <<<"$plan")"
           } >> "$GITHUB_OUTPUT"
 
       - if: always()
@@ -148,12 +146,9 @@ jobs:
     permissions:
       contents: write
       deployments: write
-      id-token: write
-      packages: write
     uses: ./.github/workflows/release-build.yaml
     secrets: inherit
     with:
-      docker_tags: ${{ needs.select.outputs.docker_tags }}
       channel: nightly
       kid: n1
       version: ${{ needs.select.outputs.version }}

@@ -36,7 +36,6 @@ on:
       aliases: { description: 'space separated rolling releases that may point at it', required: false, type: string, default: '' }
       deploy: { description: 'deploy the channel client after publishing, in the same approved job (stable and beta)', required: false, type: boolean, default: false }
       notes: { description: 'text put before the generated release notes', required: false, type: string, default: '' }
-      docker_tags: { description: 'space separated image tags the Image job pushes (docker-build.yaml)', required: true, type: string }
 
 permissions:
   contents: read
@@ -209,9 +208,7 @@ jobs:
 
       - name: Write the manifest
         run: |
-          image=""; [ ! -f dist/image-digests.json ] || image="--image-digests dist/image-digests.json"
-          [ ! -f dist/image-digests-ee.json ] || image="$image --image-digests-ee dist/image-digests-ee.json"
-          python3 "$TB_RELEASE_TOOLS/make_manifest.py" "$VERSION" dist dist/manifest.json --channel "$CHANNEL" --tag "$TAG" --no-tmux $image
+          python3 "$TB_RELEASE_TOOLS/make_manifest.py" "$VERSION" dist dist/manifest.json --channel "$CHANNEL" --tag "$TAG" --no-tmux
 
       - name: The manifest lists no tmux (decision 0374)
         run: |

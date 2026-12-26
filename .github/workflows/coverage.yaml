@@ -59,7 +59,6 @@ jobs:
           rustup component add llvm-tools-preview >/dev/null 2>&1
           echo "llvm-tools exit=$?" >> ../cov-exit.txt
           # label:package (the cargo package names differ from the labels in the table)
-          export TERMENBOX_E2E_DOCKER=1   # the container updater's test uses the runner's Docker, as in ci.yaml
           for u in core:termenbox-core server:termenbox-server mux:termenbox-mux bridge-contract:bridge-contract agent:termenbox-agent; do
             l=${u%%:*}; c=${u#*:}
             # --ignore-run-fail alone: a red test still yields a number (cargo-llvm-cov rejects it together with --no-fail-fast; run 44920045586)

@@ -3,7 +3,7 @@ run-name: "Release (stable) · ${{ github.event.client_payload.pr && format('PR 
 
 # A tag vX.Y.Z on master publishes the stable release: binaries, a manifest signed by the stable key
 # `r1` from the `stable` environment, and the GitHub "latest" release. It also moves channel-beta when this release is newer
-# than the last beta, because a beta server follows the stable line too. The Docker tags come from docker-build.yaml.
+# than the last beta, because a beta server follows the stable line too.
 # Run by hand it does everything but publish, so the pipeline can be tested.
 
 on:
@@ -55,7 +55,6 @@ jobs:
       version: ${{ steps.g.outputs.version }}
       tag: ${{ steps.g.outputs.tag }}
       aliases: ${{ steps.g.outputs.aliases }}
-      docker_tags: ${{ steps.g.outputs.docker_tags }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
@@ -107,7 +106,6 @@ jobs:
           {
             echo "run=true"; echo "publish=$publish"; echo "version=$version"; echo "tag=$tag"
             echo "aliases=$(jq -r '.aliases | join(" ")' <<<"$plan")"
-            echo "docker_tags=$(jq -r '.docker_tags | join(" ")' <<<"$plan")"
           } >> "$GITHUB_OUTPUT"
       # No signing job runs unless this step passes.
       # It also runs on a dry run, so a stale or open review shows up before a real tag does.
@@ -209,8 +207,7 @@ jobs:
           # A slow refresh: a watch at the default 3 s costs about a thousand API calls an hour, the limit of this token.
           gh run watch "$id" -i 30 --exit-status >/dev/null || { echo "the full run of $SHA is red or was cancelled (run $id): a stable release needs a new commit with a green full run"; exit 1; }
 
-  # The release calls release-build.yaml, which also builds the image (its `Image` job) beside the binaries and records the
-  # digests of the finished tag for the signed manifest; the call needs packages and id-token write for that job.
+  # The build, signature and publish steps of the release.
   release:
     name: Release
     needs: [gate, full-ci]
@@ -218,12 +215,9 @@ jobs:
     permissions:
       contents: write
       deployments: write
-      id-token: write
-      packages: write
     uses: ./.github/workflows/release-build.yaml
     secrets: inherit
     with:
-      docker_tags: ${{ needs.gate.outputs.docker_tags }}
       channel: stable
       kid: r1
       version: ${{ needs.gate.outputs.version }}

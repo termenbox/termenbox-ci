@@ -7,5 +7,5 @@ test("a read of a retired token is found with its line", () => {
   assert.deepEqual(retiredReads("x: ${{ secrets.SWEEP_TOKEN }}"), [1]);
 });
 test("app keys and the tokens that stay are not found", () => {
-  assert.deepEqual(retiredReads("${{ secrets.PUBLISHER_APP_KEY }}\n${{ secrets.GHCR_TOKEN }}\n${{ secrets.SWEEP_READ_TOKEN }}\n"), []);
+  assert.deepEqual(retiredReads("${{ secrets.PUBLISHER_APP_KEY }}\n${{ secrets.SWEEP_READ_TOKEN }}\n"), []);
 });

@@ -44,7 +44,7 @@ test("a first step that runs code and holds its own secret fails", () => {
   assert.equal(problems(head + checkout + "      - env:\n          T: ${{ secrets.K }}\n        run: make test\n").length, 1);
 });
 test("an action that builds the source counts as source code", () => {
-  const p = problems(head + checkout + "      - uses: docker/build-push-action@abc\n      - uses: docker/login-action@abc\n        with:\n          password: ${{ secrets.GHCR_TOKEN }}\n");
+  const p = problems(head + checkout + "      - uses: docker/build-push-action@abc\n      - uses: docker/login-action@abc\n        with:\n          password: ${{ secrets.REGISTRY_KEY }}\n");
   assert.equal(p.length, 1);
 });
 test("a token another step minted counts as a key after the code", () => {
@@ -91,9 +91,6 @@ test("an opted-out step or job is skipped, and the list of them is pinned", () =
     "ci.yaml: step changes",
     "ci.yaml: step changes",
     "ci.yaml: step security-surface",
-    "docker-build.yaml: job build",
-    "docker-build.yaml: job plan",
-    "docker-build.yaml: job review-gate",
   ]);
 });
 test("a job marker sits on its own comment line under the header", () => {

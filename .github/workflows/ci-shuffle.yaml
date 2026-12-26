@@ -139,7 +139,6 @@ jobs:
       - name: Run the tests shuffled, once per seed
         env:
           SEEDS: ${{ needs.seeds.outputs.list }}
-          TERMENBOX_E2E_DOCKER: "1"
         run: |
           skip=""
           if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
