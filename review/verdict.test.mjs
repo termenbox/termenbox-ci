@@ -178,3 +178,8 @@ test('a finding about removed code closes only on the owner\'s word', () => {
   assert.equal(out.open.length, 1);
   assert.equal(clear(out.open, { head: 'r2', attestation: 'word-1' }).open.length, 0);
 });
+
+test('the same words about removed code are a different finding', () => {
+  const open = run([], [f()], []).open;
+  assert.equal(run(open, [f({ base: true })], []).open.length, 2);
+});

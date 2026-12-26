@@ -102,7 +102,7 @@ export function judge({ open, findings, answers, head, base, read, intentText })
     let id = str(r.id) ? r.id : `${head}-${n}`;
     const old = all.get(id);
     // the same finding again only strengthens: it never resets a mark or lowers a severity
-    if (old && ['file', 'line', 'failure', 'missing'].every((k) => old[k] === r[k])) {
+    if (old && ['file', 'line', 'base', 'failure', 'missing'].every((k) => old[k] === r[k])) {
       if (r.severity === 'important') old.severity = 'important';
       if (r.security) old.security = true;
       continue;
