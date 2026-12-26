@@ -166,3 +166,7 @@ test('a missing referee answer list, a half entry and a dropped security mark fa
   const out = run([], [f()], [{ id: 'f1', mark: 'confirmed', security: true, cite }, { id: 'f1', mark: 'refuted', cite }]);
   assert.equal(out.open[0].security, true);
 });
+
+test('a null beside an answer without an id throws nothing', () => {
+  assert.equal(run([], [f()], [{}, null]).open.length, 1);
+});

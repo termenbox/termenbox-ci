@@ -115,7 +115,7 @@ export function judge({ open, findings, answers, head, base, read, intentText })
   for (const a of Array.isArray(answers) ? answers : []) {
     const first = byId.get(a?.id);
     // what either of them raises stays raised
-    byId.set(a?.id, first ? { id: a?.id, mark: 'unsure', security: first.security === true || a.security === true, severity: [first.severity, a.severity].includes('important') ? 'important' : 'nit' } : a);
+    byId.set(a?.id, first ? { id: a?.id, mark: 'unsure', security: first.security === true || a?.security === true, severity: [first.severity, a?.severity].includes('important') ? 'important' : 'nit' } : a);
   }
   const out = { open: [], nits: [], closed: [], unreadable, malformed };
   for (const f of all.values()) {
