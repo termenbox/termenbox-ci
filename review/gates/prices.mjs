@@ -1,6 +1,7 @@
 // The model-free check of a pull request on the public price table. Pure: the trees are reached only through
 // `read(sha, path)`, which gives the file text, `false` for a file that is not there and null when unreadable.
-// Returns `{ result: 'pass' | 'fail' | 'unreadable', why: [] }`.
+// Returns `{ result: 'pass' | 'fail' | 'hold' | 'unreadable', why: [] }`. A broken table fails; a dropped model or a
+// big price move holds for the owner.
 
 export const TABLE = 'prices.json';
 /** The table drift is measured against. It moves only by a change here. */
@@ -64,9 +65,10 @@ function check({ changed, base, head, read, anchor }) {
   const [before, fixed] = trusted;
 
   const why = [];
-  for (const id of before.keys()) if (!now.table.has(id)) why.push(`${id}: dropped`);
+  const held = [];
+  for (const id of before.keys()) if (!now.table.has(id)) held.push(`${id}: dropped`);
   const added = [...now.table.keys()].filter((id) => !before.has(id)).length;
-  if (added > before.size * MAX_ADDED) why.push(`${added} new models against ${before.size}`);
+  if (added > before.size * MAX_ADDED) held.push(`${added} new models against ${before.size}`);
   for (const [id, entry] of now.table) {
     if (entry.mode !== 'chat' || Object.keys(entry).length !== PRICES.length + 1 || !PRICES.every((f) => Object.hasOwn(entry, f))) {
       why.push(`${id}: wrong fields`);
@@ -76,11 +78,13 @@ function check({ changed, base, head, read, anchor }) {
       const x = entry[f];
       if (!Number.isFinite(x) || x < 0) why.push(`${id} ${f}: not a price`);
       else if (x > MAX_PER_TOKEN) why.push(`${id} ${f}: above the ceiling`);
-      else if (before.has(id) && !(apart(x, before.get(id)[f]) <= MAX_JUMP)) why.push(`${id} ${f}: jump`);
-      else if (fixed.has(id) && !(apart(x, fixed.get(id)[f]) <= MAX_DRIFT)) why.push(`${id} ${f}: drift`);
+      else if (before.has(id) && !(apart(x, before.get(id)[f]) <= MAX_JUMP)) held.push(`${id} ${f}: jump`);
+      else if (fixed.has(id) && !(apart(x, fixed.get(id)[f]) <= MAX_DRIFT)) held.push(`${id} ${f}: drift`);
+      else if (before.has(id) && !fixed.has(id) && x !== before.get(id)[f]) held.push(`${id} ${f}: not in the anchor`);
     }
   }
-  return why.length ? fail(...why) : { result: 'pass', why };
+  if (why.length) return fail(...why, ...held);
+  return { result: held.length ? 'hold' : 'pass', why: held };
 }
 
 export function prices({ anchor = ANCHOR, ...input }) {

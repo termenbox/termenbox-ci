@@ -17,19 +17,26 @@ test('a small move and a few new models pass', () => {
   assert.deepEqual(run({ ...withModel(entry(1.2e-6, 2e-6)), n: entry(1e-6, 1e-6) }), { result: 'pass', why: [] });
 });
 
-const blocks = (name, head, want, over) => test(name, () => {
+const gives = (result) => (name, head, want, over) => test(name, () => {
   const r = run(head, over);
-  assert.equal(r.result, 'fail');
+  assert.equal(r.result, result);
   assert.match(r.why.join('\n'), want);
 });
-blocks('jump up', withModel(entry(2.1e-6, 2e-6)), /m0 input_cost_per_token: jump/);
-blocks('jump down', withModel(entry(1e-6, 0.9e-6)), /m0 output_cost_per_token: jump/);
-blocks('a price becomes zero', withModel(entry(0, 2e-6)), /jump/);
-blocks('a zero cache price becomes non-zero', withModel(entry(1e-6, 2e-6, { cache_read_input_token_cost: 1e-7 })), /jump/);
-blocks('drift in small steps', withModel(entry(5e-6, 2e-6)), /drift/, { base: withModel(entry(3e-6, 2e-6)), anchor: BASE });
+const blocks = gives('fail');
+const holds = gives('hold');
+holds('jump up', withModel(entry(2.1e-6, 2e-6)), /m0 input_cost_per_token: jump/);
+holds('jump down', withModel(entry(1e-6, 0.9e-6)), /m0 output_cost_per_token: jump/);
+holds('a price becomes zero', withModel(entry(0, 2e-6)), /jump/);
+holds('a zero cache price becomes non-zero', withModel(entry(1e-6, 2e-6, { cache_read_input_token_cost: 1e-7 })), /jump/);
+holds('drift in small steps', withModel(entry(5e-6, 2e-6)), /drift/, { base: withModel(entry(3e-6, 2e-6)), anchor: BASE });
 blocks('a new model above the ceiling', { ...BASE, n: entry(1, 1e-6) }, /ceiling/);
-blocks('dropped model', Object.fromEntries(Object.entries(BASE).slice(1)), /m0: dropped/);
-blocks('too many new models', { ...BASE, x: entry(1e-6, 1e-6), y: entry(1e-6, 1e-6), z: entry(1e-6, 1e-6) }, /new models/);
+holds('dropped model', Object.fromEntries(Object.entries(BASE).slice(1)), /m0: dropped/);
+holds('too many new models', { ...BASE, x: entry(1e-6, 1e-6), y: entry(1e-6, 1e-6), z: entry(1e-6, 1e-6) }, /new models/);
+holds('a price change for a model the anchor does not have', withModel(entry(1.1e-6, 2e-6)), /m0 input_cost_per_token: not in the anchor/, { anchor: Object.fromEntries(Object.entries(BASE).slice(1)) });
+test('an unchanged model the anchor does not have passes', () => {
+  assert.equal(run(BASE, { anchor: Object.fromEntries(Object.entries(BASE).slice(1)) }).result, 'pass');
+});
+blocks('a broken price outranks a move', { ...withModel(entry(2.1e-6, 2e-6)), m1: entry(-1, 2e-6) }, /not a price/);
 blocks('duplicate key', JSON.stringify(BASE).replace('{', `{"m1":${JSON.stringify(entry(9, 9))},`), /duplicate key/);
 blocks('duplicate key spelled with an escape', JSON.stringify(BASE).replace('"mode"', '"\\u006dode":"chat","mode"'), /duplicate key/);
 blocks('negative value', withModel(entry(-1e-6, 2e-6)), /m0 input_cost_per_token: not a price/);
