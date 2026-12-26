@@ -1,4 +1,4 @@
-// The one provider adapter (task 2.3): the official SDK, behind a data policy and a daily cap of reviews. The SDK does
+// The one provider adapter: the official SDK, behind a data policy and a daily cap of reviews. The SDK does
 // the retries and the timeout. Every failure is a named result, never a finding list, so it cannot read as a pass.
 // The client is passed in; `createClient` makes the real one in the job that has the SDK and the key.
 

@@ -1,4 +1,4 @@
-// The verdict core of the pull request review harness (source repo change `ci-review-harness`, task 2.1). Pure: the trees
+// The verdict core of the pull request review harness. Pure: the trees
 // are reached only through `read(sha, path)`: the file text, `false` for a file removed (a renamed one is not), null
 // when unreadable. No model output sets a verdict; everything
 // unreadable, missing or malformed ends away from `pass`.
