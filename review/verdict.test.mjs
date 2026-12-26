@@ -6,8 +6,8 @@ const files = { h1: 'a\nbad()\nc', h2: 'a\nbad()\nc\nd', h3: 'a\ngood()\nc', bas
 const read = (sha, p) => (p === 'x.js' ? files[sha] ?? null : null);
 const f = (more = {}) => ({ id: 'f1', severity: 'important', file: 'x.js', line: 2, failure: 'throws', ...more });
 const seats = [{ seat: 'finder', ok: true, covered: ['x.js'] }, { seat: 'referee', ok: true }];
-const run = (open, findings, answers, head = 'h1') => judge({ open, findings, answers, head, base: 'base', read });
-const v = (open, more = {}) => verdict({ open, wanted: [], models: true, seats, changed: ['x.js'], asked: [], ...more }).verdict;
+const run = (open, findings, answers, head = 'h1') => judge({ open, findings, answers: answers ?? [], head, base: 'base', read });
+const v = (open, more = {}) => verdict({ open, wanted: [], models: true, seats, changed: ['x.js'], asked: [], malformed: false, ...more }).verdict;
 const cite = { file: 'x.js', line: 2 };
 
 test('one rule each, in order', () => {
@@ -45,7 +45,7 @@ test('no answer, a bad citation or an unplaced finding never passes', () => {
   for (const mark of ['refuted', 'fixed']) assert.equal(v(run([], [f({ line: 99 })], [{ id: 'f1', mark, cite }], 'h3').open), 'hold');
   const invented = { id: 'm', severity: 'important', missing: 'x', intent: 'invented' };
   assert.equal(run([], [invented], []).open[0].valid, false);
-  assert.equal(judge({ open: [], findings: [{ ...invented, intent: 'must x' }], head: 'h1', base: 'base', read, intentText: 'it must x' }).open[0].valid, true);
+  assert.equal(judge({ open: [], findings: [{ ...invented, intent: 'must x' }], answers: [], head: 'h1', base: 'base', read, intentText: 'it must x' }).open[0].valid, true);
   // bad input loses no finding
   const lost = run(null, [f({ security: true })], null);
   assert.deepEqual([lost.unreadable, lost.open[0].security], [true, true]);
@@ -73,7 +73,7 @@ test('a finding stays open until refuted, fixed on a later head, or cleared', ()
   // another copy of the line going away is not a fix
   const two = { r1: 'bad()\nx\ny\nbad()', r2: 'bad()\nx\ny' };
   const rd = (sha) => two[sha];
-  const first = judge({ open: [], findings: [f({ line: 1 })], head: 'r1', read: rd }).open;
+  const first = judge({ open: [], findings: [f({ line: 1 })], answers: [], head: 'r1', read: rd }).open;
   assert.equal(judge({ open: first, answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line: 1 } }], head: 'r2', read: rd }).open.length, 1);
   assert.equal(run(open, [f({ severity: 'nit' })], [], 'h2').open[0].mark, 'confirmed');
   const sec = run([], [f({ security: true })], []).open;
@@ -122,7 +122,7 @@ test('a finder or referee answer that is not a list, or a short item list, never
 test('a blank or comment line next to the cited line is not a fix', () => {
   const tree = { r1: 'a\nbad()\nc', r2: 'a\n\n// note\nbad()\n# note\nc', r3: 'a\nif (ok)\nbad()\nc' };
   const rd = (sha) => tree[sha];
-  const open = judge({ open: [], findings: [f()], head: 'r1', read: rd }).open;
+  const open = judge({ open: [], findings: [f()], answers: [], head: 'r1', read: rd }).open;
   const after = (head, line) => judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line } }], head, read: rd }).open.length;
   assert.equal(after('r2', 4), 1);
   assert.equal(after('r3', 3), 0); // a guard is a change
@@ -140,4 +140,29 @@ test('a malformed stored entry makes the store unreadable', () => {
 test('two answers for one id decide nothing', () => {
   const answers = [{ id: 'f1', mark: 'confirmed', cite }, { id: 'f1', mark: 'refuted', cite }];
   assert.equal(v(run([], [f()], answers).open), 'hold');
+});
+
+test('unchanged code never counts as changed, whatever the cited line is', () => {
+  for (const line of ['// TODO', '', '# Heading', '* 2', '/* x */ run()', 'bad()']) {
+    const rd = () => `a\n\n${line}\n\n// note\nc`;
+    for (const base of [false, true]) {
+      const open = judge({ open: [], findings: [f({ line: 3, base })], answers: [], head: 'r1', base: 'b', read: rd }).open;
+      const out = judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line: 3 } }], head: 'r2', base: 'b', read: rd });
+      assert.equal(out.open.length, base ? 0 : 1, `${line} base=${base}`); // removed code that is back is fixed
+    }
+  }
+});
+
+test('code that starts like a comment is still code', () => {
+  const rd = (sha) => `bad()\n${sha === 'r1' ? '/* x */ run(1)' : '/* x */ run(2)'}`;
+  const open = judge({ open: [], findings: [f({ line: 1 })], answers: [], head: 'r1', read: rd }).open;
+  assert.equal(judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line: 1 } }], head: 'r2', read: rd }).open.length, 0);
+});
+
+test('a missing referee answer list, a half entry and a dropped security mark fail closed', () => {
+  assert.equal(judge({ open: [], findings: [], head: 'h1', base: 'base', read }).malformed, true);
+  assert.equal(v([], { malformed: undefined }), 'no-verdict');
+  assert.equal(run([{ id: 'z', severity: 'important', security: false, valid: true }], [], []).unreadable, true);
+  const out = run([], [f()], [{ id: 'f1', mark: 'confirmed', security: true, cite }, { id: 'f1', mark: 'refuted', cite }]);
+  assert.equal(out.open[0].security, true);
 });

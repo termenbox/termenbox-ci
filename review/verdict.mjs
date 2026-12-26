@@ -30,23 +30,24 @@ function cited(read, sha, file, line) {
 }
 
 // blank and comment-only lines: adding one next to the cited code changes nothing
-const NOISE = /^(\/\/|#(\s|$)|\/\*|\*(\s|\/|$)|<!--|--\s|$)/;
+const NOISE = /^(\/\/|#(\s|$)|\/\*(?!.*\*\/.*\S)|\{\/\*.*\*\/\}$|\*\/$|\*(\s(?!.*\*\/.*\S)|$)|<!--|--\s|$)/;
+const trimmed = (text) => text.split('\n').map((l) => l.trim());
 
-/** The text as trimmed code lines; the line at index `keep` stays even when it is itself a comment. */
-const code = (text, keep = -1) => text.split('\n').map((l, i) => ({ l: l.trim(), i })).filter(({ l, i }) => i === keep || !NOISE.test(l));
-
-/** The cited line with its neighbours, so that a repeated line or a lone brace is told apart. */
-function around(read, sha, file, line) {
-  const lines = code(read(sha, file), line - 1);
-  const at = lines.findIndex((x) => x.i === line - 1);
-  return lines.slice(Math.max(0, at - 1), at + 2).map((x) => x.l).join('\n');
+/** The next code line from `i` in the direction `step`, or null at the end of the file. */
+function near(lines, i, step) {
+  for (let j = i + step; j >= 0 && j < lines.length; j += step) if (!NOISE.test(lines[j])) return lines[j];
+  return null;
 }
 
-const holds = (text, block) => {
-  // a cited comment line is looked for among all lines
-  const all = block.split('\n').some((l) => NOISE.test(l));
-  const lines = all ? text.split('\n').map((l) => l.trim()) : code(text).map((x) => x.l);
-  return `\n${lines.join('\n')}\n`.includes(`\n${block}\n`);
+/** The cited line with its code neighbours, so that a repeated line or a lone brace is told apart. */
+function around(read, sha, file, line) {
+  const lines = trimmed(read(sha, file));
+  return [near(lines, line - 1, -1), lines[line - 1], near(lines, line - 1, 1)];
+}
+
+const holds = (text, [before, at, after]) => {
+  const lines = trimmed(text);
+  return lines.some((l, i) => l === at && (before === null || near(lines, i, -1) === before) && (after === null || near(lines, i, 1) === after));
 };
 
 /**
@@ -75,7 +76,7 @@ function changedSince(f, { head, base, read }) {
 }
 
 /** An entry as `judge` wrote it; anything else means the store is damaged. */
-const isStored = (f) => !!f && str(f.id) && SEVERITIES.includes(f.severity) && typeof f.security === 'boolean' && typeof f.valid === 'boolean';
+const isStored = (f) => !!f && str(f.id) && SEVERITIES.includes(f.severity) && typeof f.security === 'boolean' && typeof f.valid === 'boolean' && str(f.raisedAt) && (!f.valid || (Array.isArray(f.code) && f.code.length === 3) || str(f.missing));
 
 /**
  * One head's findings and referee answers applied to the open set. `open` is the stored set (not mutated), `findings` the
@@ -94,7 +95,7 @@ export function judge({ open, findings, answers, head, base, read, intentText })
     while (all.has(id)) id = `${id}+`;
     all.set(id, { ...f, id });
   }
-  const malformed = !Array.isArray(findings) || !Array.isArray(answers ?? []);
+  const malformed = !Array.isArray(findings) || !Array.isArray(answers);
   const raised = Array.isArray(findings) ? findings : [];
   for (const [n, f] of raised.entries()) {
     const r = raise(f ?? {}, { head, base, read, intentText });
@@ -111,7 +112,11 @@ export function judge({ open, findings, answers, head, base, read, intentText })
   }
   const byId = new Map();
   // two answers for one id decide nothing
-  for (const a of Array.isArray(answers) ? answers : []) byId.set(a?.id, byId.has(a?.id) ? { ...a, mark: 'unsure' } : a);
+  for (const a of Array.isArray(answers) ? answers : []) {
+    const first = byId.get(a?.id);
+    // what either of them raises stays raised
+    byId.set(a?.id, first ? { id: a?.id, mark: 'unsure', security: first.security === true || a.security === true, severity: [first.severity, a.severity].includes('important') ? 'important' : 'nit' } : a);
+  }
   const out = { open: [], nits: [], closed: [], unreadable, malformed };
   for (const f of all.values()) {
     const a = byId.get(f.id);
@@ -170,7 +175,7 @@ export function verdict({ open, unreadable, gates = {}, wanted, models, skipped,
   if (Object.values(gates).includes('fail')) return { verdict: 'block', why: 'gate' };
   if (!readable || unreadable) return { verdict: 'no-verdict', why: 'open-findings-unreadable' };
   if (!Array.isArray(wanted) || wanted.some((g) => gates[g] !== 'pass') || Object.values(gates).some((v) => v !== 'pass')) return { verdict: 'no-verdict', why: 'gate-missing' };
-  if (malformed) return { verdict: 'no-verdict', why: 'answer-malformed' };
+  if (malformed || (models !== false && malformed !== false)) return { verdict: 'no-verdict', why: 'answer-malformed' };
   if (models === false) {
     if (!wanted.length && !['docs-only', 'hard-stop'].includes(skipped)) return { verdict: 'no-verdict', why: 'nothing-checked' };
   } else {
