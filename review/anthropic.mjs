@@ -20,7 +20,7 @@ export function allowed(provider, dataClass) {
 
 /** `starts` is the stored list of review start times (ms) in the private repo; an unreadable one refuses. */
 export function startReview(starts, now, cap = DAILY_CAP) {
-  if (!Array.isArray(starts) || starts.some((t) => !Number.isFinite(t))) return { state: 'refused', starts };
+  if (!Number.isFinite(now) || !Array.isArray(starts) || starts.some((t) => !Number.isFinite(t))) return { state: 'refused', starts };
   const recent = starts.filter((t) => t > now - DAY);
   return recent.length >= cap ? { state: 'capped', starts: recent } : { state: 'start', starts: [...recent, now] };
 }

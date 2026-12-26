@@ -7,7 +7,7 @@ const read = (sha, p) => (p === 'x.js' ? files[sha] ?? null : null);
 const f = (more = {}) => ({ id: 'f1', severity: 'important', file: 'x.js', line: 2, failure: 'throws', ...more });
 const seats = [{ seat: 'finder', ok: true, covered: ['x.js'] }, { seat: 'referee', ok: true }];
 const run = (open, findings, answers, head = 'h1') => judge({ open, findings, answers, head, base: 'base', read });
-const v = (open, more = {}) => verdict({ open, wanted: [], models: true, seats, changed: ['x.js'], ...more }).verdict;
+const v = (open, more = {}) => verdict({ open, wanted: [], models: true, seats, changed: ['x.js'], asked: [], ...more }).verdict;
 const cite = { file: 'x.js', line: 2 };
 
 test('one rule each, in order', () => {
@@ -41,7 +41,7 @@ test('no answer, a bad citation or an unplaced finding never passes', () => {
   assert.equal(v(run([], [f()], [{ id: 'f1', mark: 'refuted', cite: { file: 'x.js', line: 99 } }]).open), 'hold');
   assert.equal(v(run([], [f({ line: 99 })], [{ id: 'f1', mark: 'confirmed', cite }]).open), 'hold');
   assert.equal(v(run([], [f({ severity: 'huge' })], []).open), 'hold');
-  assert.deepEqual(run([], [f({ severity: 'nit', line: 99 })], []), { open: [], nits: [], closed: [], unreadable: false });
+  assert.deepEqual(run([], [f({ severity: 'nit', line: 99 })], []), { open: [], nits: [], closed: [], unreadable: false, malformed: false });
   for (const mark of ['refuted', 'fixed']) assert.equal(v(run([], [f({ line: 99 })], [{ id: 'f1', mark, cite }], 'h3').open), 'hold');
   const invented = { id: 'm', severity: 'important', missing: 'x', intent: 'invented' };
   assert.equal(run([], [invented], []).open[0].valid, false);
@@ -104,4 +104,40 @@ test('effects per verdict', () => {
   assert.deepEqual([of('no-verdict').records.length, of('no-verdict').ledger, of('no-verdict', { gaveUp: true }).ledger], [0, null, 'NONE']);
   const adv = effects({ verdict: 'hold' }, { open: [{ id: 's', security: true }] });
   assert.deepEqual([adv.records.length, adv.securityCard, adv.ledger], [0, true, 'HOLD']);
+});
+
+test('a finder or referee answer that is not a list, or a short item list, never passes', () => {
+  for (const findings of [undefined, {}, 'none']) {
+    const out = judge({ open: [], findings, answers: [], head: 'h1', base: 'base', read });
+    assert.equal(v(out.open, { malformed: out.malformed }), 'no-verdict');
+  }
+  assert.equal(run([], [], []).malformed, false);
+  assert.equal(v([], { asked: undefined }), 'no-verdict');
+  assert.equal(v([], { items: [], asked: ['a'] }), 'hold');
+  assert.equal(v([], { items: [{ item: 'a', state: 'met', evidence: 'x.js:2' }], asked: ['a', 'b'] }), 'hold');
+  assert.equal(v([], { items: [{ item: 'a', state: 'met', evidence: 'x.js:2' }], asked: ['a'] }), 'pass');
+  assert.equal(v([], { passes: null }), 'no-verdict');
+});
+
+test('a blank or comment line next to the cited line is not a fix', () => {
+  const tree = { r1: 'a\nbad()\nc', r2: 'a\n\n// note\nbad()\n# note\nc', r3: 'a\nif (ok)\nbad()\nc' };
+  const rd = (sha) => tree[sha];
+  const open = judge({ open: [], findings: [f()], head: 'r1', read: rd }).open;
+  const after = (head, line) => judge({ open, findings: [], answers: [{ id: 'f1', mark: 'fixed', cite: { file: 'x.js', line } }], head, read: rd }).open.length;
+  assert.equal(after('r2', 4), 1);
+  assert.equal(after('r3', 3), 0); // a guard is a change
+});
+
+test('a malformed stored entry makes the store unreadable', () => {
+  const good = run([], [f()], []).open[0];
+  for (const bad of [{ id: 'z' }, 'z', null, good]) {
+    const out = run([good, bad], [], []);
+    assert.equal(out.unreadable, true);
+    assert.equal(v(out.open, { unreadable: out.unreadable }), 'no-verdict');
+  }
+});
+
+test('two answers for one id decide nothing', () => {
+  const answers = [{ id: 'f1', mark: 'confirmed', cite }, { id: 'f1', mark: 'refuted', cite }];
+  assert.equal(v(run([], [f()], answers).open), 'hold');
 });

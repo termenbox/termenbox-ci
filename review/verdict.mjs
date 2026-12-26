@@ -16,7 +16,9 @@ const object = (properties, required) => ({ type: 'object', properties, required
 const list = (name, item) => object({ [name]: { type: 'array', items: item } }, [name]);
 const WEIGHT = { severity: { type: 'string', enum: SEVERITIES }, security: { type: 'boolean' } };
 export const FINDINGS_SCHEMA = list('findings', object({ ...WEIGHT, ...PLACE, failure: { type: 'string' }, missing: { type: 'string' }, intent: { type: 'string' } }, ['severity', 'security']));
-export const ANSWERS_SCHEMA = list('answers', object({ id: { type: 'string' }, mark: { type: 'string', enum: MARKS }, ...WEIGHT, cite: object(PLACE, ['file', 'line']) }, ['id', 'mark']));
+const ANSWER = object({ id: { type: 'string' }, mark: { type: 'string', enum: MARKS }, ...WEIGHT, cite: object(PLACE, ['file', 'line']) }, ['id', 'mark']);
+const ITEM = object({ item: { type: 'string' }, state: { type: 'string', enum: ['met', 'unmet', 'unverified'] }, evidence: { type: 'string' } }, ['item', 'state']);
+export const ANSWERS_SCHEMA = object({ answers: { type: 'array', items: ANSWER }, items: { type: 'array', items: ITEM } }, ['answers', 'items']);
 
 /** The cited line at `sha`, trimmed; null when the place does not exist. */
 function cited(read, sha, file, line) {
@@ -27,13 +29,25 @@ function cited(read, sha, file, line) {
   return l === undefined ? null : l.trim();
 }
 
+// blank and comment-only lines: adding one next to the cited code changes nothing
+const NOISE = /^(\/\/|#(\s|$)|\/\*|\*(\s|\/|$)|<!--|--\s|$)/;
+
+/** The text as trimmed code lines; the line at index `keep` stays even when it is itself a comment. */
+const code = (text, keep = -1) => text.split('\n').map((l, i) => ({ l: l.trim(), i })).filter(({ l, i }) => i === keep || !NOISE.test(l));
+
 /** The cited line with its neighbours, so that a repeated line or a lone brace is told apart. */
 function around(read, sha, file, line) {
-  const lines = read(sha, file).split('\n').map((l) => l.trim());
-  return lines.slice(Math.max(0, line - 2), line + 1).join('\n');
+  const lines = code(read(sha, file), line - 1);
+  const at = lines.findIndex((x) => x.i === line - 1);
+  return lines.slice(Math.max(0, at - 1), at + 2).map((x) => x.l).join('\n');
 }
 
-const holds = (text, block) => `\n${text.split('\n').map((l) => l.trim()).join('\n')}\n`.includes(`\n${block}\n`);
+const holds = (text, block) => {
+  // a cited comment line is looked for among all lines
+  const all = block.split('\n').some((l) => NOISE.test(l));
+  const lines = all ? text.split('\n').map((l) => l.trim()) : code(text).map((x) => x.l);
+  return `\n${lines.join('\n')}\n`.includes(`\n${block}\n`);
+};
 
 /**
  * A finding the finder raised, checked at the head that raised it. `intentText` is the intent recorded on the base
@@ -60,15 +74,27 @@ function changedSince(f, { head, base, read }) {
   return f.base === true ? holds(now, f.code) : !holds(now, f.code);
 }
 
+/** An entry as `judge` wrote it; anything else means the store is damaged. */
+const isStored = (f) => !!f && str(f.id) && SEVERITIES.includes(f.severity) && typeof f.security === 'boolean' && typeof f.valid === 'boolean';
+
 /**
  * One head's findings and referee answers applied to the open set. `open` is the stored set (not mutated), `findings` the
  * finder's (ids assigned by the harness), `answers` `[{ id, mark, severity?, security?, cite?: { file, line, base? } }]`.
- * Returns `{ open, nits, closed, unreadable }`. With an unreadable store this head's findings are still judged, so a
- * security finding is routed, and the store must not be written.
+ * Returns `{ open, nits, closed, unreadable, malformed }`. With an unreadable store (or one bad entry in it) this head's
+ * findings are still judged, so a security finding is routed, and the store must not be written. `malformed` says that
+ * the finder's or the referee's answer was not a list.
  */
 export function judge({ open, findings, answers, head, base, read, intentText }) {
-  const unreadable = !Array.isArray(open);
-  const all = new Map((unreadable ? [] : open).map((f) => [f.id, { ...f }]));
+  const stored = Array.isArray(open) ? open : [];
+  const entries = stored.filter(isStored);
+  const unreadable = !Array.isArray(open) || entries.length < stored.length || new Set(entries.map((f) => f.id)).size < entries.length;
+  const all = new Map();
+  for (const f of entries) {
+    let id = f.id;
+    while (all.has(id)) id = `${id}+`;
+    all.set(id, { ...f, id });
+  }
+  const malformed = !Array.isArray(findings) || !Array.isArray(answers ?? []);
   const raised = Array.isArray(findings) ? findings : [];
   for (const [n, f] of raised.entries()) {
     const r = raise(f ?? {}, { head, base, read, intentText });
@@ -83,8 +109,10 @@ export function judge({ open, findings, answers, head, base, read, intentText })
     while (all.has(id)) id = `${id}+`; // one id for two findings would let one close the other
     all.set(id, { ...r, id });
   }
-  const byId = new Map((Array.isArray(answers) ? answers : []).map((a) => [a?.id, a]));
-  const out = { open: [], nits: [], closed: [], unreadable };
+  const byId = new Map();
+  // two answers for one id decide nothing
+  for (const a of Array.isArray(answers) ? answers : []) byId.set(a?.id, byId.has(a?.id) ? { ...a, mark: 'unsure' } : a);
+  const out = { open: [], nits: [], closed: [], unreadable, malformed };
   for (const f of all.values()) {
     const a = byId.get(f.id);
     if (a) {
@@ -121,7 +149,7 @@ export function clear(open, { head, attestation }) {
 function seatGap(seats, changed, passes) {
   if (!Array.isArray(seats) || !Array.isArray(changed)) return 'unreadable';
   const finders = seats.filter((s) => s?.seat === 'finder');
-  if (finders.length < passes) return 'finder-missing';
+  if (!Number.isInteger(passes) || passes < 1 || finders.length < passes) return 'finder-missing';
   for (const s of finders) {
     if (s.ok !== true) return 'finder-failed';
     if (!Array.isArray(s.covered) || changed.some((p) => !s.covered.includes(p))) return 'finder-coverage';
@@ -133,14 +161,16 @@ function seatGap(seats, changed, passes) {
 /**
  * The verdict of one head, by the first rule that applies. `models: false` is a head no model reviews: its open findings
  * and gates still count, and `skipped` says why when the profile has no gate either. `gates` is
- * `{ name: 'pass' | 'fail' | ... }`, `wanted` the gate names the profile expects.
+ * `{ name: 'pass' | 'fail' | ... }`, `wanted` the gate names the profile expects. `asked` names the acceptance items
+ * given to the referee (empty when there is no recorded intent); one it did not answer holds the head.
  */
-export function verdict({ open, unreadable, gates = {}, wanted, models, skipped, seats, changed, passes = 1, items = [] }) {
+export function verdict({ open, unreadable, gates = {}, wanted, models, skipped, seats, changed, passes = 1, items = [], asked, malformed }) {
   const readable = Array.isArray(open);
   if (readable && open.some((f) => f.security)) return { verdict: 'hold', why: 'security' };
   if (Object.values(gates).includes('fail')) return { verdict: 'block', why: 'gate' };
   if (!readable || unreadable) return { verdict: 'no-verdict', why: 'open-findings-unreadable' };
   if (!Array.isArray(wanted) || wanted.some((g) => gates[g] !== 'pass') || Object.values(gates).some((v) => v !== 'pass')) return { verdict: 'no-verdict', why: 'gate-missing' };
+  if (malformed) return { verdict: 'no-verdict', why: 'answer-malformed' };
   if (models === false) {
     if (!wanted.length && !['docs-only', 'hard-stop'].includes(skipped)) return { verdict: 'no-verdict', why: 'nothing-checked' };
   } else {
@@ -148,15 +178,16 @@ export function verdict({ open, unreadable, gates = {}, wanted, models, skipped,
     const gap = seatGap(seats, changed, passes);
     if (gap) return { verdict: 'no-verdict', why: gap };
   }
-  if (!Array.isArray(items)) return { verdict: 'no-verdict', why: 'items-unreadable' };
+  if (!Array.isArray(items) || (models !== false && !Array.isArray(asked))) return { verdict: 'no-verdict', why: 'items-unreadable' };
   if (open.some((f) => f.mark === 'confirmed' && f.valid) || items.some((i) => i.state === 'unmet')) return { verdict: 'block', why: 'finding' };
   const unproven = (i) => !(i.state === 'met' && str(i.evidence));
-  if (open.length || items.some(unproven)) return { verdict: 'hold', why: 'unsure' };
+  const unanswered = (asked ?? []).some((name) => !items.some((i) => i.item === name));
+  if (open.length || items.some(unproven) || unanswered) return { verdict: 'hold', why: 'unsure' };
   return { verdict: 'pass', why: 'clean' };
 }
 
 /**
- * What a verdict does. Records have the shape `flow.mjs` reads, one per finder pass. While advisory nothing reaches the
+ * What a verdict does. Records have the shape the source side reads, one per finder pass. While advisory nothing reaches the
  * flow; a security finding still raises the owner's card. `ledger` is the one value recorded for the head, null for
  * `no-verdict` until the harness gives up (`NONE`).
  */
