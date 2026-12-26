@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allowed, ask, startReview } from './anthropic.mjs';
@@ -46,4 +47,8 @@ test('the daily cap counts reviews started in the last 24 hours', () => {
   assert.equal(startReview(Array(20).fill(now - 86_400_001), now).state, 'start');
   assert.equal(startReview(null, now).state, 'refused');
   assert.equal(startReview(Array(20).fill(now - 1), now).starts.length, 20); // a capped head is not counted
+});
+
+test('the recorded data policy allows private source', () => {
+  assert.equal(allowed(JSON.parse(readFileSync(new URL('./provider.json', import.meta.url))), 'private'), true);
 });
