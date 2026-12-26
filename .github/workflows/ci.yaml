@@ -994,6 +994,80 @@ jobs:
           status: ${{ job.status }}
           results: 'true'
 
+  # The Decision view speed meter (e2e/decision-speed.mjs in the source). Not in the `ci` job's needs: it reports numbers and
+  # holds no target yet.
+  decision-speed:
+    name: Decision view speed meter (report only)
+    needs: [changes, rust-build, pages]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      - name: Check the built pages
+        run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
+
+      # Only the script's `meter` lines reach the log: scenario names and numbers. Everything else goes to the sealed log.
+      - name: Read the meter (numbers only)
+        shell: bash
+        working-directory: packages/client
+        env:
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+        run: |
+          set +e
+          # A commit from before the meter has no script: nothing to read.
+          [ -f e2e/decision-speed.mjs ] || { echo "meter: not in this commit"; exit 0; }
+          # Streamed line by line, so a job that times out has printed what it read.
+          node e2e/suite.mjs decision-speed 2>> "$RUNNER_TEMP/quiet.log" \
+            | tee -a "$RUNNER_TEMP/quiet.log" \
+            | grep --line-buffered -E '^meter [A-Za-z0-9_=. -]+$' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          exit "$rc"
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: decision-speed
+          status: ${{ job.status }}
+
   # The browser binaries and their OS deps (GStreamer + codec stack for WebKit) are baked into the
   # CI image (docker/Dockerfile.ci, .github/workflows/ci-image.yaml); the matrix jobs start from it
   # so `playwright-core install --with-deps` — which used to stall on azure.archive.ubuntu.com — no
