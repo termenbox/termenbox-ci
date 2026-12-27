@@ -47,8 +47,6 @@
         "DISPATCHER_APP_KEY",
         "LOG_KEY",
         "LOG_OPEN_KEY",
-        "RECORDER_APP_ID",
-        "RECORDER_APP_KEY",
         "REPORTER_APP_ID",
         "REPORTER_APP_KEY",
         "TELEGRAM_BOT_TOKEN",

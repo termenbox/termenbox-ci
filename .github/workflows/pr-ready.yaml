@@ -73,6 +73,8 @@ jobs:
   record:
     name: Record
     runs-on: ubuntu-24.04
+    # holds the recorder key; deploys from main only, so a workflow on another branch cannot read it
+    environment: ledger-record
     timeout-minutes: 10
     permissions:
       contents: read
