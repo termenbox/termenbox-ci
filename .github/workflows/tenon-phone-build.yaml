@@ -75,7 +75,7 @@ jobs:
         env:
           LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
-          set -eu
+          set -euo pipefail
           [ -n "$LOG_KEY" ] || { echo "no LOG_KEY"; exit 1; }
           tar -C src/packages/client -cz dist dist-tenon | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -out clients.tar.gz.enc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -90,10 +90,11 @@ jobs:
           LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch build.log
+          [ -n "$LOG_KEY" ] || { echo "no LOG_KEY: the log is not kept"; rm -f build.log; exit 1; }
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in build.log -out all.log.enc 2>/dev/null || true
           rm -f build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: always() && hashFiles('all.log.enc') != ''
         with:
           name: tenon-phone-build-log-encrypted
           path: all.log.enc
