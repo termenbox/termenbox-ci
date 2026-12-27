@@ -66,7 +66,10 @@ test("the summary keeps the name of what a script waited for", () => {
   // The sealed log may not be kept, and then this line is all there is.
   const wait = "timed out waiting for the workspace to show the agent's reply (20000 ms)";
   assert.equal(summarize(`FAIL: Error: ${wait}\n=== acp: FAILED in 33 s ===\n`),
-    "e2e: acp, assertion: timed out waiting for the workspace to show the agent?s reply (20000 ms)");
+    "e2e: acp, assertion: timed out waiting for the workspace to show the agent?s reply");
+  // What a wait appends in parentheses is what it read: it stays out of the public log.
+  assert.equal(summarize("FAIL: timed out waiting for a shell in the folder (screen: $ cat notes) (20000 ms)\n"),
+    "e2e: assertion: timed out waiting for a shell in the folder");
 });
 
 test("another assertion, which may carry page text, stays short", () => {

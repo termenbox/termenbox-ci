@@ -52,7 +52,8 @@ LEADING_NOISE = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:\S+ \(\d+:\d+\): )?(?:\S*:\d+
 
 
 # The one assertion that gets more room in the summary: it names a wait, which a flaky timeout cannot be traced without.
-# Other assertions may carry page text, and the summary shows in this public repo's run logs.
+# Other assertions may carry page text, and the summary shows in this public repo's run logs. Some waits append what
+# they read in parentheses, so the widened name stops at the first one.
 WAIT_NAME = "assertion: timed out waiting for "
 MAX_ASSERTIONS = 5  # a script that prints many FAIL: lines must not push the script or test names out of the list
 
@@ -174,7 +175,11 @@ def summary(job, log, environ):
     A timed-out wait gets more room than a test name (WAIT_NAME)."""
     # the job and step ids come from the workflow, not the log; the runner's own env (GITHUB_JOB) would blank them
     job = short_name(job, 40)
-    names = [short_name(scrub(n, environ), 120 if n.startswith(WAIT_NAME) else 40) for n in parse_test_names(log)[:3]]
+    names = []
+    for n in parse_test_names(log)[:3]:
+        wait = n.startswith(WAIT_NAME)
+        n = scrub(n, environ)
+        names.append(short_name(n.split(" (", 1)[0], 120) if wait else short_name(n, 40))
     step = failed_step(log)
     if names:
         line = f"{job}: " + ", ".join(names)
