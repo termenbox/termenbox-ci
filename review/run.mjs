@@ -36,6 +36,9 @@ function passesFor(change) {
 /** The finder's record, or `{ refused }` before any model call. */
 export async function finderStage({ pr, gitDir, work, starts, now, client, key }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
+  // a field that cannot be read refuses as the bad value does
+  if (pr.state !== 'open') return { refused: 'closed' };
+  if (pr.draft !== false) return { refused: 'draft' };
   const change = open(pr, gitDir, work);
   if (!change.entries.length) return { refused: 'no-change' };
   const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };

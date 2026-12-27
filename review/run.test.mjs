@@ -12,6 +12,7 @@ const root = mkdtempSync(join(tmpdir(), 'review-run-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const KEY = 'sk-test-0123456789abcdef';
+process.env.ANTHROPIC_API_KEY = KEY;
 const PLAN = 'notes/demo.md';
 const plan = (mark) => `<!-- plan\nbranch: feat/demo\n-->\n# Demo\n\n### 1.1 Add the guard — [${mark}]\nDo: MARKER-WORDING\n\n### 1.2 Try it on a phone — [ ]\nContext: Owner kind: person\n`;
 
@@ -52,6 +53,7 @@ function repo(files) {
   };
   const base = commit({ ...FLOW, ...files.base });
   files.link?.(dir);
+  files.before?.(dir);
   return { dir, gitDir: join(dir, '.git'), base, head: commit(files.head) };
 }
 
@@ -131,7 +133,7 @@ function client(finding, seen) {
 
 function job(r, more = {}) {
   const dir = mkdtempSync(join(root, 'job-'));
-  const pr = { number: 7, user: { login: 'agent[bot]' }, base: { sha: r.base, ref: 'develop' }, head: { sha: r.head, ref: 'feat/demo', repo: { full_name: 'termenbox/termenbox-source' } }, ...more.pr };
+  const pr = { number: 7, state: 'open', draft: false, user: { login: 'agent[bot]' }, base: { sha: r.base, ref: 'develop' }, head: { sha: r.head, ref: 'feat/demo', repo: { full_name: 'termenbox/termenbox-source' } }, ...more.pr };
   writeFileSync(join(dir, 'pr.json'), JSON.stringify(pr));
   writeFileSync(join(dir, 'runs.json'), JSON.stringify({ workflow_runs: [] }));
   return { RUNNER_TEMP: dir, REVIEW_OUT: join(dir, 'out'), REVIEW_PR_FILE: join(dir, 'pr.json'), REVIEW_RUNS_FILE: join(dir, 'runs.json'), REVIEW_GIT_DIR: r.gitDir, ANTHROPIC_API_KEY: KEY, ...more.env };
@@ -211,4 +213,37 @@ test('a hard-stop change, an unlisted author or a list that cannot be read calls
     assert.equal(await main('finder', broken, io), 1);
   }
   assert.deepEqual(log, ['review: done', 'review: skipped', 'review: refused (unlisted-author)', 'review: refused (unlisted-author)', 'review: done', 'review: refused (hard-stop-unreadable)', 'review: refused (hard-stop-unreadable)']);
+});
+
+const uncalled = (log) => ({ say: (l) => log.push(l), makeClient: async () => ({ messages: { stream: () => assert.fail('called') } }) });
+
+test('a draft, a closed pull request or one that cannot say calls no model', async () => {
+  const log = [];
+  const r = repo({ base: { 'a.js': '1\n' }, head: { 'a.js': '2\n' } });
+  for (const pr of [{ draft: true }, { draft: undefined }, { state: 'closed' }, { state: undefined }]) assert.equal(await main('finder', job(r, { pr }), uncalled(log)), 1);
+  assert.deepEqual(log, ['draft', 'draft', 'closed', 'closed'].map((w) => `review: refused (${w})`));
+});
+
+test('a changed file name that is not UTF-8 refuses the run instead of counting as covered', async () => {
+  const r = repo({
+    base: { 'a.js': '1\n' },
+    head: {},
+    before: (dir) => writeFileSync(Buffer.concat([Buffer.from(`${dir}/b`), Buffer.from([0xff])]), 'PRIVATE_LINE\n'),
+  });
+  assert.throws(() => change(r), /UTF-8/);
+  const log = [];
+  assert.equal(await main('finder', job(r), uncalled(log)), 1);
+  assert.deepEqual(log, ['review: failed']);
+});
+
+const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
+
+test('the job names no secret but the model key, the log key and the review app, and asks for no write', () => {
+  const named = new Set([...workflow.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]));
+  assert.deepEqual([...named].sort(), ['LOG_KEY', 'REVIEW_APP_ID', 'REVIEW_APP_KEY', 'REVIEW_MODEL_KEY']);
+  assert.doesNotMatch(workflow, /"write"|: write$/m);
+});
+
+test('reviews run one at a time, so starts side by side cannot pass the cap', () => {
+  assert.match(workflow, /^concurrency:\n {2}group: pr-review\n {2}cancel-in-progress: false$/m);
 });

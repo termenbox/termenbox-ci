@@ -24,7 +24,10 @@ export function openChange({ gitDir, scratch, baseTip, head }) {
   const base = out(['merge-base', baseTip, head]).trim();
   const diff = (args, paths = []) => out(['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', ...args, base, head, '--', ...paths]);
 
-  const fields = diff(['--name-status', '-z']).split('\0');
+  // a name that is not UTF-8 would be asked for under other bytes, answering with an empty diff: refused
+  const names = git(['diff', '-M', '--no-ext-diff', '--name-status', '-z', base, head, '--']);
+  if (!Buffer.from(names.toString('utf8')).equals(names)) throw new Error('change: a changed file name is not UTF-8');
+  const fields = names.toString('utf8').split('\0');
   const entries = [];
   for (let i = 0; fields[i];) {
     const status = fields[i++][0];
@@ -34,7 +37,10 @@ export function openChange({ gitDir, scratch, baseTip, head }) {
   const both = (e) => (e.from === undefined ? [e.path] : [e.from, e.path]);
   let lines = 0;
   for (const e of entries) {
-    const [added, removed] = diff(['--numstat'], both(e)).split('\t');
+    const stat = diff(['--numstat'], both(e));
+    // every entry of the list has a line here; none means the file was not found, so nothing of it would be shown
+    if (!stat) throw new Error('change: a changed file has no diff');
+    const [added, removed] = stat.split('\t');
     e.text = added !== '-';
     if (e.text) lines += Number(added) + Number(removed);
   }

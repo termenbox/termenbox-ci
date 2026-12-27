@@ -43,3 +43,9 @@ test("the muscardin Environments are exempt in muscardin.yaml alone", () => {
   assert.deepEqual(approvalProblems(jobs, "other.yaml").map((x) => x[1]), ["run", "sign"]);
   assert.deepEqual(approvalProblems(head + "  sign:\n    environment: beta\n", "muscardin.yaml").map((x) => x[1]), ["sign"]);
 });
+test("the pr-review Environment needs no approval in pr-review.yaml only", () => {
+  const job = head + "  review:\n    environment: pr-review\n";
+  assert.deepEqual(approvalProblems(job, "pr-review.yaml"), []);
+  assert.equal(approvalProblems(job, "other.yaml").length, 1);
+  assert.equal(approvalProblems(head + "  review:\n    environment: beta\n", "pr-review.yaml").length, 1);
+});
