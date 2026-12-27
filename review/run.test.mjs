@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+
+import { chooseIntent, covered, diffText, openChange, steps } from './change.mjs';
+import { main, startsOf } from './run.mjs';
+
+const root = mkdtempSync(join(tmpdir(), 'review-run-'));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const KEY = 'sk-test-0123456789abcdef';
+const PLAN = 'notes/demo.md';
+const plan = (mark) => `<!-- plan\nbranch: feat/demo\n-->\n# Demo\n\n### 1.1 Add the guard — [${mark}]\nDo: MARKER-WORDING\n\n### 1.2 Try it on a phone — [ ]\nContext: Owner kind: person\n`;
+
+function repo(files) {
+  const dir = mkdtempSync(join(root, 'repo-'));
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const commit = (changes) => {
+    for (const [path, text] of Object.entries(changes)) {
+      if (text === null) rmSync(join(dir, path));
+      else {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+    }
+    git('add', '-A');
+    git('commit', '-qm', 'c');
+    return git('rev-parse', 'HEAD');
+  };
+  const base = commit(files.base);
+  files.link?.(dir);
+  return { dir, gitDir: join(dir, '.git'), base, head: commit(files.head) };
+}
+
+const demo = () => repo({
+  base: { 'src/secret-name.js': 'const a = 1;\n', 'src/old.js': 'gone\n', 'src/move.js': 'one\ntwo\nthree\nfour\n', [PLAN]: plan(' ') },
+  head: { 'src/secret-name.js': 'const a = PRIVATE_LINE;\n', 'src/old.js': null, 'src/move.js': null, 'src/moved.js': 'one\ntwo\nthree\nfour\n', 'src/blob.bin': '\0\x01', '.gitattributes': '*.js -diff\n', [PLAN]: plan('x') },
+  link: (dir) => symlinkSync('/etc/passwd', join(dir, 'src/link')),
+});
+
+const change = (r) => openChange({ gitDir: r.gitDir, scratch: mkdtempSync(join(root, 's-')), baseTip: r.base, head: r.head });
+
+test('the file list matches the diff, and no attribute of the change hides a hunk', () => {
+  const r = demo();
+  const c = change(r);
+  const names = execFileSync('git', ['-C', r.dir, 'diff', '--no-renames', '--name-only', r.base, r.head], { encoding: 'utf8' }).trim().split('\n');
+  assert.deepEqual([...c.changed].sort(), names.sort());
+  const { diff, included } = diffText(c);
+  assert.match(diff, /PRIVATE_LINE/);
+  assert.match(diff, /not text, no diff: src\/blob\.bin/);
+  assert.deepEqual([...covered(c.entries, included, { base: [], head: [] })].sort(), names);
+});
+
+test('a diff left out is covered only when every side was read whole', () => {
+  const c = change(demo());
+  const { diff, included } = diffText(c, 0);
+  assert.doesNotMatch(diff, /PRIVATE_LINE/);
+  assert.ok(!covered(c.entries, included, { base: [], head: ['src/secret-name.js'] }).includes('src/secret-name.js'));
+  const got = covered(c.entries, included, { base: ['src/secret-name.js', 'src/old.js'], head: ['src/secret-name.js'] });
+  assert.ok(got.includes('src/secret-name.js') && got.includes('src/old.js') && got.includes('src/blob.bin'));
+});
+
+test('read tells a removed file from a renamed or an unreadable one, and no symlink is written', () => {
+  const c = change(demo());
+  assert.equal(c.read(c.head, 'src/secret-name.js'), 'const a = PRIVATE_LINE;\n');
+  assert.equal(c.read(c.head, 'src/old.js'), false);
+  assert.equal(c.read(c.base, 'src/old.js'), 'gone\n');
+  for (const [sha, path] of [[c.head, 'src/move.js'], [c.head, 'src/link'], [c.head, 'src'], [c.head, 'src/blob.bin'], [c.head, 'nowhere'], ['f'.repeat(40), 'src/old.js']]) assert.equal(c.read(sha, path), null);
+  const trees = c.writeTrees(mkdtempSync(join(root, 't-')));
+  assert.equal(readFileSync(join(trees.head, 'src/moved.js'), 'utf8'), 'one\ntwo\nthree\nfour\n');
+  assert.ok(!existsSync(join(trees.head, 'src/link')));
+});
+
+test('the intent is the moved steps in the base wording, else the open steps of the head branch', () => {
+  const c = change(demo());
+  const moved = chooseIntent(c, 'other');
+  assert.deepEqual(moved.asked, [`${PLAN} step 1.1`]);
+  assert.match(moved.intentText, /\[ \]\nDo: MARKER-WORDING/);
+  const still = change(repo({ base: { [PLAN]: plan(' ') }, head: { 'a.js': '1\n' } }));
+  assert.deepEqual(chooseIntent(still, 'feat/demo'), { intentText: moved.intentText, asked: moved.asked, left: [`${PLAN} step 1.2`] });
+  assert.deepEqual(chooseIntent(still, 'other'), { intentText: '', asked: [], left: [] });
+  assert.equal(steps('## Phase [x]\n').size, 0);
+});
+
+test('every attempt of a run is a start, but not the running one', () => {
+  const run = (id, run_attempt) => ({ id, run_attempt, run_started_at: '2026-01-01T00:00:00Z' });
+  assert.equal(startsOf({ workflow_runs: [run(1, 2), run(2, 1)] }, '2').length, 2);
+  assert.equal(startsOf({}, '2'), null);
+});
+
+// a model that reads one file, then answers by the schema it was asked for
+function client(finding, seen) {
+  return {
+    messages: {
+      stream(request) {
+        seen.push(request);
+        const finder = !!request.output_config.format.schema.properties.findings;
+        const usage = { input_tokens: 1, output_tokens: 1 };
+        const read = { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: 't1', name: 'read_file', input: { side: 'head', path: 'src/secret-name.js' } }] };
+        const given = finder ? [] : JSON.parse(request.messages[0].content).findings;
+        const value = finder ? { findings: [finding] } : { answers: given.map((f) => ({ id: f.id, mark: 'unsure' })), items: [] };
+        const done = { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: JSON.stringify(value) }] };
+        return { finalMessage: async () => (request.messages.length === 1 ? read : done) };
+      },
+    },
+  };
+}
+
+function job(r, more = {}) {
+  const dir = mkdtempSync(join(root, 'job-'));
+  const pr = { number: 7, base: { sha: r.base }, head: { sha: r.head, ref: 'feat/demo', repo: { full_name: 'termenbox/termenbox-source' } } };
+  writeFileSync(join(dir, 'pr.json'), JSON.stringify(pr));
+  writeFileSync(join(dir, 'runs.json'), JSON.stringify({ workflow_runs: [] }));
+  return { RUNNER_TEMP: dir, REVIEW_OUT: join(dir, 'out'), REVIEW_PR_FILE: join(dir, 'pr.json'), REVIEW_RUNS_FILE: join(dir, 'runs.json'), REVIEW_GIT_DIR: r.gitDir, ANTHROPIC_API_KEY: KEY, ...more };
+}
+
+const PRIVATE = /PRIVATE|secret-name|MARKER|src\/|sk-test/;
+const record = (env, stage) => JSON.parse(readFileSync(join(env.REVIEW_OUT, `${stage}.json`), 'utf8'));
+
+test('a passing run prints nothing of the change, and both records are written', async () => {
+  const env = job(demo());
+  const log = [];
+  const seen = [];
+  const finding = { severity: 'important', security: false, file: 'src/secret-name.js', line: 1, failure: `PRIVATE FINDING ${KEY}` };
+  const io = { say: (l) => log.push(l), makeClient: async () => client(finding, seen) };
+  assert.equal(await main('finder', env, io), 0);
+  assert.equal(await main('referee', env, io), 0);
+  assert.deepEqual(log, ['review: done', 'review: done']);
+  assert.doesNotMatch(log.join('\n'), PRIVATE);
+  const finder = record(env, 'finder');
+  assert.equal(finder.findings[0].failure, '[removed]');
+  assert.ok(finder.leaked && finder.findings[0].id.startsWith(finder.head));
+  assert.deepEqual(finder.seats[0].received.head, ['src/secret-name.js']);
+  assert.equal(finder.seats[0].usage.input_tokens, 2);
+  assert.deepEqual(record(env, 'referee').answers, [{ id: finder.findings[0].id, mark: 'unsure' }]);
+  // no size tiers in this base: two finder passes, each with one tool call, then the referee's
+  assert.equal(finder.passes, 2);
+  assert.equal(seen.length, 6);
+  assert.match(seen.at(-1).messages[2].content[0].content, /PRIVATE_LINE/);
+});
+
+test('a failing run prints nothing of the change or of the error', async () => {
+  const env = job(demo());
+  const log = [];
+  const broken = { messages: { stream: () => ({ finalMessage: async () => { throw Object.assign(new Error('PRIVATE_LINE src/secret-name.js'), { status: 500 }); } }) } };
+  const io = { say: (l) => log.push(l), makeClient: async () => broken };
+  assert.equal(await main('finder', env, io), 1);
+  assert.equal(await main('referee', env, io), 1);
+  assert.equal(await main('finder', { ...env, REVIEW_GIT_DIR: '/nowhere/PRIVATE' }, io), 1);
+  assert.deepEqual(log, ['review: failed', 'review: failed', 'review: failed']);
+  assert.equal(record(env, 'finder').findings, null);
+  assert.equal(record(env, 'finder').seats[0].why, 'http-500');
+});
+
+test('a documents-only change, a spent cap and a missing key call no model', async () => {
+  const log = [];
+  const io = { say: (l) => log.push(l), makeClient: async () => ({ messages: { stream: () => assert.fail('called') } }), now: Date.parse('2026-01-01T01:00:00Z') };
+  const docs = job(repo({ base: { 'a.md': '1\n' }, head: { 'a.md': '2\n' } }));
+  assert.equal(await main('finder', docs, io), 0);
+  assert.equal(await main('referee', docs, io), 0);
+  assert.equal(record(docs, 'finder').skipped, 'docs-only');
+  const capped = job(demo());
+  writeFileSync(capped.REVIEW_RUNS_FILE, JSON.stringify({ workflow_runs: [{ id: 1, run_attempt: 20, run_started_at: '2026-01-01T00:00:00Z' }] }));
+  assert.equal(await main('finder', capped, io), 1);
+  assert.equal(await main('finder', job(demo(), { ANTHROPIC_API_KEY: '' }), io), 1);
+  assert.deepEqual(log, ['review: done', 'review: skipped', 'review: refused (capped)', 'review: refused (no-key)']);
+});

@@ -1,0 +1,119 @@
+// The review job's two stages over one pull request: `node review/run.mjs finder` and, once its record is sealed,
+// `node review/run.mjs referee`. Each writes one record to REVIEW_OUT, which the workflow encrypts. What is printed is
+// one line from a closed set of words: no path, no finding, no error text.
+
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ask, createClient, startReview } from './anthropic.mjs';
+import { chooseIntent, covered, diffText, openChange } from './change.mjs';
+import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
+
+const SOURCE = 'termenbox/termenbox-source';
+const provider = JSON.parse(readFileSync(new URL('./provider.json', import.meta.url), 'utf8'));
+
+/** Start times of the reviews so far, from this workflow's run list; every attempt of a run is one. */
+export function startsOf(list, runId) {
+  if (!Array.isArray(list?.workflow_runs)) return null;
+  return list.workflow_runs.flatMap((r) => Array(Math.max(0, r.run_attempt - (String(r.id) === String(runId) ? 1 : 0))).fill(Date.parse(r.run_started_at)));
+}
+
+const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: pr?.base?.sha, head: pr?.head?.sha });
+
+/** Passes the size asks for, by the tiers the base records; a size it cannot tell takes two. */
+function passesFor(change) {
+  try {
+    const { small } = JSON.parse(change.read(change.base, '.github/process.json')).auto_land.size;
+    return change.lines <= small.lines && change.entries.length <= small.files ? 1 : 2;
+  } catch {
+    return 2;
+  }
+}
+
+/** The finder's record, or `{ refused }` before any model call. */
+export async function finderStage({ pr, gitDir, work, starts, now, client, key }) {
+  if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
+  const change = open(pr, gitDir, work);
+  if (!change.entries.length) return { refused: 'no-change' };
+  const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };
+  if (change.changed.every((p) => p.endsWith('.md'))) return { ...record, skipped: 'docs-only' };
+  const cap = startReview(starts, now);
+  if (cap.state !== 'start') return { refused: cap.state };
+
+  const { intentText, asked, left } = chooseIntent(change, pr.head.ref);
+  const trees = change.writeTrees(join(work, 'trees'));
+  const { diff, included } = diffText(change);
+  const passes = passesFor(change);
+  let leaked = false;
+  const results = await Promise.all(Array.from({ length: passes }, async () => {
+    const reader = createReader(trees);
+    const request = finderRequest({ reader, changed: change.changed, diff, intentText });
+    const answer = await ask({ client, provider, dataClass: 'private', run: reader.run, ...request });
+    const received = reader.received();
+    const seat = { seat: 'finder', ok: false, received, covered: covered(change.entries, included, received), usage: answer.usage };
+    if (!answer.ok) return { seat: { ...seat, why: answer.why } };
+    const clean = scrub(answer.value, key);
+    leaked ||= clean.leaked;
+    if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer' } };
+    return { seat: { ...seat, ok: true }, findings: clean.value.findings };
+  }));
+  const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
+  return { ...record, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
+}
+
+/** The referee's record. `stored` is the open set of earlier heads; it is listed first, so its entry of an id stays. */
+export async function refereeStage({ finder, pr, gitDir, work, client, key, stored = [] }) {
+  const change = open(pr, gitDir, work);
+  if (change.head !== finder.head || change.base !== finder.base) throw new Error('review: the record is of another change');
+  const reader = createReader(change.writeTrees(join(work, 'trees')));
+  const request = refereeRequest({ reader, changed: change.changed, diff: diffText(change).diff, intentText: finder.intentText, findings: [...stored, ...finder.findings], asked: finder.asked });
+  const answer = await ask({ client, provider, dataClass: 'private', run: reader.run, ...request });
+  const seat = { seat: 'referee', ok: false, received: reader.received(), usage: answer.usage };
+  const record = { head: change.head, answers: null, items: null, leaked: false };
+  if (!answer.ok) return { ...record, seats: [{ ...seat, why: answer.why }] };
+  const { value, leaked } = scrub(answer.value, key);
+  if (!Array.isArray(value?.answers) || !Array.isArray(value?.items)) return { ...record, leaked, seats: [{ ...seat, why: 'bad-answer' }] };
+  return { ...record, answers: value.answers, items: value.items, leaked, seats: [{ ...seat, ok: true }] };
+}
+
+/** One stage from the job's environment; returns the exit code. `makeClient` is replaced in tests. */
+export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now() } = {}) {
+  let work;
+  try {
+    const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
+    const out = env.REVIEW_OUT;
+    mkdirSync(out, { recursive: true });
+    work = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'review-work-'));
+    const common = { pr: json(env.REVIEW_PR_FILE), gitDir: env.REVIEW_GIT_DIR, work, key: env.ANTHROPIC_API_KEY };
+    // without a key to scan for, nothing may be asked
+    if (!common.key || common.key.length < 16) { say('review: refused (no-key)'); return 1; }
+    let record;
+    if (stage === 'finder') {
+      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now });
+    } else if (stage === 'referee') {
+      const finder = json(join(out, 'finder.json'));
+      if (finder.skipped) { say('review: skipped'); return 0; }
+      if (!finder.findings) { say('review: failed'); return 1; }
+      record = await refereeStage({ ...common, finder, client: await makeClient() });
+      record.seats.push(...finder.seats.filter((s) => !s.ok).map(({ seat, ok, why }) => ({ seat, ok, why })));
+    } else {
+      say('review: failed');
+      return 1;
+    }
+    if (record.refused) { say(`review: refused (${record.refused})`); return 1; }
+    writeFileSync(join(out, `${stage}.json`), JSON.stringify(record));
+    // the finder goes on while one pass counts; the referee's end says whether every seat did
+    const ok = record.skipped || (stage === 'finder' ? record.findings !== null : record.seats.every((s) => s.ok));
+    say(ok ? 'review: done' : 'review: failed');
+    return ok ? 0 : 1;
+  } catch {
+    say('review: failed');
+    return 1;
+  } finally {
+    if (work) rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main(process.argv[2]);
