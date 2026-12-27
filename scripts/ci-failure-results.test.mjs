@@ -70,7 +70,7 @@ test("the summary keeps the name of what a script waited for", () => {
 });
 
 test("another assertion, which may carry page text, stays short", () => {
-  assert.equal(summarize(`FAIL: the page reads ${"word ".repeat(20)}\n`), "e2e: assertion: the page reads word wo...");
+  assert.equal(summarize(`FAIL: the page reads ${"word ".repeat(20)}\n`), "e2e: assertion: the page reads word word w...");
 });
 
 test("a long summary is cut to what a commit status takes", () => {
