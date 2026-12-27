@@ -54,19 +54,35 @@ test("a long list is cut to fit one comment and says so", () => {
   assert.match(out, /list cut/);
 });
 
+const summarize = (log, env = {}) => {
+  const d = mkdtempSync(join(tmpdir(), "sum-"));
+  writeFileSync(join(d, "log"), log);
+  const r = spawnSync("python3", ["-I", py, "summary", "--job", "e2e", "--log", join(d, "log")], { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
+  assert.equal(r.status, 0);
+  return r.stdout.trim();
+};
+
 test("the summary keeps the name of what a script waited for", () => {
   // The sealed log may not be kept, and then this line is all there is.
-  const d = mkdtempSync(join(tmpdir(), "sum-"));
   const wait = "timed out waiting for the workspace to show the agent's reply (20000 ms)";
-  writeFileSync(join(d, "log"), `FAIL: Error: ${wait}\n=== acp: FAILED in 33 s ===\n`);
-  const r = spawnSync("python3", ["-I", py, "summary", "--job", "e2e", "--log", join(d, "log")], { env: { PATH: process.env.PATH }, encoding: "utf8" });
-  assert.equal(r.status, 0);
-  assert.equal(r.stdout.trim(), "e2e: acp, assertion: timed out waiting for the workspace to show the agent?s reply (20000 ms)");
+  assert.equal(summarize(`FAIL: Error: ${wait}\n=== acp: FAILED in 33 s ===\n`),
+    "e2e: acp, assertion: timed out waiting for the workspace to show the agent?s reply (20000 ms)");
 });
 
-test("a long summary stays within a commit status", () => {
-  const d = mkdtempSync(join(tmpdir(), "sum-"));
-  writeFileSync(join(d, "log"), `FAIL: Error: ${"waiting ".repeat(60)}\n=== acp: FAILED in 33 s ===\n`);
-  const r = spawnSync("python3", ["-I", py, "summary", "--job", "e2e", "--log", join(d, "log")], { env: { PATH: process.env.PATH }, encoding: "utf8" });
-  assert.ok(r.stdout.trim().length <= 140);
+test("another assertion, which may carry page text, stays short", () => {
+  assert.equal(summarize(`FAIL: the page reads ${"word ".repeat(20)}\n`), "e2e: assertion: the page reads word wo...");
+});
+
+test("a long summary is cut to what a commit status takes", () => {
+  const log = `=== ${"a".repeat(30)}-one: FAILED in 1 s ===\n=== ${"b".repeat(30)}-two: FAILED in 1 s ===\nFAIL: timed out waiting for ${"the row ".repeat(30)}\n`;
+  const line = summarize(log);
+  assert.equal(line.length, 140);
+  assert.ok(line.endsWith("..."));
+});
+
+test("a secret inside a wait's name is removed, also across the cut", () => {
+  for (const pad of [0, 70]) {
+    const line = summarize(`FAIL: timed out waiting for ${"x ".repeat(pad / 2)}${SECRET} to show\n`, { TOKEN_VALUE: SECRET });
+    assert.ok(!line.includes(SECRET.slice(0, 8)), line);
+  }
 });
