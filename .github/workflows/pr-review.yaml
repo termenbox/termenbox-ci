@@ -1,0 +1,143 @@
+name: PR Review
+run-name: "PR Review · #${{ inputs.pr }}"
+
+# Started by hand with a pull request number of the source repo. A finder looks for faults and a referee checks them; both
+# only read the change, and no code of the change runs here. Each stage's record is encrypted before it is uploaded, the
+# finder's before the referee starts. The job posts no verdict and no status.
+# A change that needs the owner, or an author the source does not list, is refused by the flow code of its base branch.
+# The `pr-review` Environment deploys from main only. It holds the model key and the key of an app of its own, installed
+# on the source repo with read access to contents and pull requests and nothing else. No key of an app that can write
+# comes into this job, so a failure is not posted anywhere: the encrypted log is all there is.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        type: string
+        required: true
+
+permissions: {}
+
+# one at a time: the daily cap counts earlier starts, which runs side by side would not see
+concurrency:
+  group: pr-review
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: quiet {0}
+
+jobs:
+  review:
+    name: Review
+    environment: pr-review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: harness
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Install the model SDK from the lockfile
+        working-directory: harness
+        run: npm ci --ignore-scripts
+
+      - name: Token to read the pull request
+        id: pulls
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REVIEW_APP_ID }}
+          app-key: ${{ secrets.REVIEW_APP_KEY }}
+          permissions: '{"pull_requests":"read"}'
+
+      - name: Read the pull request and the earlier runs
+        id: pr
+        env:
+          PR: ${{ inputs.pr }}
+          PULLS_TOKEN: ${{ steps.pulls.outputs.token }}
+          RUNS_TOKEN: ${{ github.token }}
+        run: |
+          case "$PR" in ''|*[!0-9]*) echo "bad number"; exit 1 ;; esac
+          GH_TOKEN="$PULLS_TOKEN" gh api "repos/termenbox/termenbox-source/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          # the daily cap counts the starts of this workflow
+          GH_TOKEN="$RUNS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pr-review.yaml/runs?per_page=100" > "$RUNNER_TEMP/runs.json"
+          # for a merged pull request the merge commit is fetched: the change is read against its first parent
+          jq -r '"head=\(.head.sha)\nbase=\(if .merged then .merge_commit_sha else .base.sha end)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ steps.pr.outputs.head }}
+          base: ${{ steps.pr.outputs.base }}
+          depth: '0'
+          path: source
+          app-id: ${{ secrets.REVIEW_APP_ID }}
+          app-key: ${{ secrets.REVIEW_APP_KEY }}
+
+      - name: Finder
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.REVIEW_MODEL_KEY }}
+        run: |
+          REVIEW_OUT="$RUNNER_TEMP/review" REVIEW_PR_FILE="$RUNNER_TEMP/pr.json" REVIEW_RUNS_FILE="$RUNNER_TEMP/runs.json" \
+            REVIEW_GIT_DIR="$GITHUB_WORKSPACE/source/.git" node harness/review/run.mjs finder
+
+      - name: Seal the finder's record
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          f="$RUNNER_TEMP/review/finder.json"; [ -f "$f" ] || exit 0
+          mkdir -p "$RUNNER_TEMP/sealed-finder"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/sealed-finder/finder.json.enc"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: review-finder-sealed
+          path: ${{ runner.temp }}/sealed-finder/finder.json.enc
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Referee
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.REVIEW_MODEL_KEY }}
+        run: |
+          REVIEW_OUT="$RUNNER_TEMP/review" REVIEW_PR_FILE="$RUNNER_TEMP/pr.json" \
+            REVIEW_GIT_DIR="$GITHUB_WORKSPACE/source/.git" node harness/review/run.mjs referee
+
+      - name: Seal the referee's record
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          f="$RUNNER_TEMP/review/referee.json"; [ -f "$f" ] || exit 0
+          mkdir -p "$RUNNER_TEMP/sealed-referee"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/sealed-referee/referee.json.enc"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: review-referee-sealed
+          path: ${{ runner.temp }}/sealed-referee/referee.json.enc
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: review
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REVIEW_APP_KEY }}
+            ${{ secrets.REVIEW_MODEL_KEY }}

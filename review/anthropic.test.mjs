@@ -60,3 +60,19 @@ test('the request names the model, the schema and the cache', async () => {
   await ask({ client, provider, dataClass: 'private', messages: [], schema: { type: 'object' } });
   assert.deepEqual([sent.model, sent.cache_control, sent.output_config.format.schema], [MODEL, { type: 'ephemeral' }, { type: 'object' }]);
 });
+
+test('tool calls are run and answered until the model stops, and usage is summed', async () => {
+  const usage = { input_tokens: 2 };
+  const turns = [
+    { stop_reason: 'tool_use', usage, content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'tool_use', id: 'a', name: 'search', input: { text: 'x' } }] },
+    { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: '{"n":1}' }] },
+  ];
+  const seen = [];
+  const client = { messages: { stream: (request) => (seen.push(request), { finalMessage: async () => turns[seen.length - 1] }) } };
+  const base = { client, provider: { policy: 'private-ok', termsRead: '2026-01-01', source: 's' }, dataClass: 'private', messages: [{ role: 'user', content: 'q' }], tools: [], run: () => ({ content: '', is_error: false }) };
+  assert.deepEqual(await ask(base), { ok: true, value: { n: 1 }, usage: { input_tokens: 4 } });
+  assert.deepEqual(seen[1].messages[1].content, turns[0].content);
+  assert.deepEqual(seen[1].messages[2].content, [{ type: 'tool_result', tool_use_id: 'a', content: '[nothing found]', is_error: false }]);
+  seen.length = 0;
+  assert.equal((await ask({ ...base, maxTurns: 1 })).why, 'stop-tool_use');
+});
