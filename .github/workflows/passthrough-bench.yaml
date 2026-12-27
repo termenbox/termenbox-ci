@@ -44,9 +44,9 @@ jobs:
           set +x
           git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
           git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
-          sha=$(git -C src rev-parse --verify --quiet "origin/$REF" || git -C src rev-parse --verify --quiet "$REF") || { echo "no such ref"; exit 1; }
+          sha=$(git -C src rev-parse --verify --quiet --end-of-options "origin/$REF^{commit}" || git -C src rev-parse --verify --quiet --end-of-options "$REF^{commit}") || { echo "no such ref"; exit 1; }
           git -C src checkout --quiet --detach "$sha" >/dev/null 2>&1 || { echo "checkout failed"; exit 1; }
-          echo "checked out ${REF} ($(printf '%.8s' "$sha"))"
+          echo "checked out $(printf '%.8s' "$sha")"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 9
@@ -68,7 +68,7 @@ jobs:
           INFLIGHT: ${{ inputs.inflight }}
         run: |
           set +e
-          python3 src/scripts/passthrough-bench.py "$PWD/src/target/release/termenbox-server" \
+          timeout 20m python3 src/scripts/passthrough-bench.py "$PWD/src/target/release/termenbox-server" \
             --requests "$REQUESTS" --streams "$STREAMS" --inflight "$INFLIGHT" > results.txt 2> bench.err
           echo "exit=$?" >> "$GITHUB_OUTPUT"
           tee -a "$GITHUB_STEP_SUMMARY" < results.txt
@@ -77,9 +77,10 @@ jobs:
         env:
           LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
+          test -n "$LOG_KEY" || { echo "LOG_KEY is not set; logs are not uploaded"; exit 1; }
           touch build.log bench.err
           cat build.log bench.err > all.log
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || rm -f all.log.enc
           rm -f build.log bench.err all.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
