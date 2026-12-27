@@ -6,6 +6,7 @@ Used by .github/actions/finish on a failure only. Subcommands:
   summary --job J --log FILE          one line (<= 100 chars) naming the job, its failing step id and the first failing test names
   describe-needs  (NEEDS json on stdin)  the commit-status description (<= 140 chars) of the `ci` job
   comment --sha S --job J --run-url U --log FILE --out FILE   the issue comment: header, failing test names, last 150 log lines, scrubbed
+  results --sha S --job J --run-url U --log FILE --out FILE --json FILE   every test that ran, passed or failed: a short issue comment and the full JSON, scrubbed
 
 The log is the job's quiet log (scripts/quiet.sh). Everything that leaves this process goes through scrub(): the value of
 every environment variable (and every value inside a JSON object held in one, which is how `toJSON(secrets)` arrives),
@@ -13,6 +14,7 @@ their URL-encoded and base64 forms, and secret-shaped patterns. Any error exits 
 """
 import argparse
 import base64
+import gzip
 import json
 import os
 import re
@@ -217,6 +219,66 @@ def build_comment(sha, job, run_url, log, environ):
     assert len(body) <= COMMENT_LIMIT
     return body
 
+# Per-test results. cargo: `test a::b ... ok`; a browser script: `=== name: passed in N s ===`; node:test TAP: `ok 3 - name`; vitest: `✓ path.test.ts (N tests)`.
+R_CARGO = re.compile(r"^\s*test (\S+) \.\.\. (ok|FAILED)\s*$", re.M)
+R_SCRIPT = re.compile(r"^=== (\S+): (passed|FAILED) in \d+ s ===\s*$", re.M)
+R_TAP = re.compile(r"^\s*(ok|not ok) \d+ - (.+?)(?:\s+#.*)?\s*$", re.M)
+R_VITEST = re.compile(r"^\s*[\u2713\u2714\u221a] (\S+\.(?:test|spec)\.[jt]sx?)\b", re.M)
+RESULT_NAME = re.compile(r"[\w.@:/>, ()'-]{1,240}")
+RESULT_BUDGET = 58000
+MAX_FAILED_LISTED = 50
+
+
+def parse_results(text):
+    """(passed, failed) test names in order of appearance. A name that failed in any attempt is failed, not passed."""
+    text = ANSI.sub("", text)
+    passed, failed = {}, {}
+    for m in re.finditer("|".join(f"(?:{r.pattern})" for r in (R_CARGO, R_SCRIPT, R_TAP, R_VITEST)), text, flags=re.M):
+        g = [x for x in m.groups() if x]
+        if len(g) == 1:
+            name, ok = g[0], True
+        elif g[0] in ("ok", "not ok"):
+            name, ok = g[1], g[0] == "ok"
+        else:
+            name, ok = g[0], g[1] in ("ok", "passed")
+        (passed if ok else failed)[name] = True
+    for name in failed:
+        passed.pop(name, None)
+    return list(passed), list(failed)
+
+
+def clean_names(names, environ):
+    """Only names of a plain shape that the scrubber leaves untouched: anything else is log text and is dropped."""
+    out = []
+    for n in names:
+        if RESULT_NAME.fullmatch(n) and scrub(n, environ) == n and n not in out:
+            out.append(n)
+    return out
+
+
+def build_results(sha, job, run_url, log, environ):
+    """(comment body, json text), or None when the log has no test results. Raises on any problem: the caller then posts nothing."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha or ""):
+        sha = "unknown"
+    passed, failed = parse_results(log)
+    passed, failed = clean_names(passed, environ), clean_names(failed, environ)
+    if not passed and not failed:
+        return None
+    full = json.dumps({"v": 1, "job": job, "pass": passed, "fail": failed}, separators=(",", ":"))
+    keep, truncated = passed, False
+    while True:
+        blob = base64.b64encode(gzip.compress(json.dumps({"v": 1, "pass": keep, "fail": failed}, separators=(",", ":")).encode(), 9)).decode()
+        if len(blob) <= RESULT_BUDGET or not keep:
+            break
+        keep, truncated = keep[: len(keep) * 3 // 4], True
+    lines = [f"**{job}** results on `{sha}`", "", f"Run: {run_url}", "", f"Results: {len(passed)} passed, {len(failed)} failed" + (", list cut" if truncated else "")]
+    if failed:
+        lines += ["", "Failed:"] + [f"- `{short_name(n, 240)}`" for n in failed[:MAX_FAILED_LISTED]]
+    lines += ["", "Ran (gzip, base64):", "", "```"] + [blob[i : i + 100] for i in range(0, len(blob), 100)] + ["```"]
+    body = "\n".join(lines)
+    assert len(body) <= COMMENT_LIMIT
+    return body, full
+
 
 def read(path):
     try:
@@ -239,11 +301,21 @@ def main(argv=None):
     c.add_argument("--run-url", required=True)
     c.add_argument("--log", required=True)
     c.add_argument("--out", required=True)
+    r = sub.add_parser("results")
+    for k in ("sha", "job", "run-url", "log", "out", "json"):
+        r.add_argument("--" + k, required=True)
     a = ap.parse_args(argv)
     if a.cmd == "summary":
         print(summary(a.job, read(a.log), os.environ))
     elif a.cmd == "describe-needs":
         print(describe_needs(json.load(sys.stdin)))
+    elif a.cmd == "results":
+        got = build_results(a.sha, a.job, a.run_url, read(a.log), os.environ)
+        if got:
+            with open(a.out, "w", encoding="utf-8") as f:
+                f.write(got[0])
+            with open(a.json, "w", encoding="utf-8") as f:
+                f.write(got[1])
     else:
         body = build_comment(a.sha, a.job, a.run_url, read(a.log), os.environ)
         with open(a.out, "w", encoding="utf-8") as f:

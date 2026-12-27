@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""What a release tag means. One place decides the channel, the version, the image tags
-and the alias releases, because GitHub tag globs are not regexes: `v[0-9]*.[0-9]*.[0-9]*` also matches `v0.2.0-rc.1`.
+"""What a release tag means. One place decides the channel, the version, and the
+alias releases, because GitHub tag globs are not regexes: `v[0-9]*.[0-9]*.[0-9]*` also matches `v0.2.0-rc.1`.
 
 usage: release_plan.py tag TAG                    classify a pushed tag; prints JSON, channel `none` for any other tag
        release_plan.py nightly CORE YYYYMMDD [N]  the Nth nightly of a day (default 1), CORE is the version in Cargo.toml
@@ -11,7 +11,7 @@ usage: release_plan.py tag TAG                    classify a pushed tag; prints 
        release_plan.py thaws CANDIDATE MANIFEST   exit 0 when MANIFEST (a channel's published manifest.json) is not a
                                                   freeze, or CANDIDATE is newer than it; exit 1 while the freeze holds
 
-JSON: channel, tag, version (the manifest version), core, docker_tags, aliases (rolling releases that may point at
+JSON: channel, tag, version (the manifest version), core, aliases (rolling releases that may point at
 this release), prerelease (a GitHub prerelease), latest (GitHub's "latest" release).
 """
 import json
@@ -25,24 +25,23 @@ BETA = re.compile(rf"^v({CORE})-((?:rc|beta)\.{NUM})\Z")
 SEMVER = re.compile(rf"^{CORE}(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 
-def plan(channel, tag, version, core, docker_tags, aliases, prerelease, latest):
+def plan(channel, tag, version, core, aliases, prerelease, latest):
     return {
         "channel": channel, "tag": tag, "version": version, "core": core,
-        "docker_tags": docker_tags, "aliases": aliases, "prerelease": prerelease, "latest": latest,
+        "aliases": aliases, "prerelease": prerelease, "latest": latest,
     }
 
 
 def from_tag(tag):
     if m := STABLE.match(tag):
         version = m.group(1)
-        major, minor = m.group(2), m.group(3)
         # A stable release is also what a beta server follows when it is newer than the last beta.
-        return plan("stable", tag, version, version, ["latest", f"{major}.{minor}", version], ["channel-beta"], False, True)
+        return plan("stable", tag, version, version, ["channel-beta"], False, True)
     if m := BETA.match(tag):
         version = tag[1:]
-        return plan("beta", tag, version, m.group(1), ["beta", version], ["channel-beta"], True, False)
+        return plan("beta", tag, version, m.group(1), ["channel-beta"], True, False)
     # A nightly tag is not classified here: release-nightly.yaml makes them and knows the core version.
-    return plan("none", tag, "", "", [], [], False, False)
+    return plan("none", tag, "", "", [], False, False)
 
 
 def nightly(core, day, n=1):
@@ -53,7 +52,7 @@ def nightly(core, day, n=1):
     suffix = f".{n}" if n > 1 else ""
     tag = f"v{day[:4]}.{day[4:6]}.{day[6:]}-nightly{suffix}"
     version = f"{core}-nightly.{day}{suffix}"
-    return plan("nightly", tag, version, core, ["nightly", version], ["channel-nightly"], True, False)
+    return plan("nightly", tag, version, core, ["channel-nightly"], True, False)
 
 
 def key(version):

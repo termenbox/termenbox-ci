@@ -1,0 +1,8 @@
+name: flow
+on:
+  workflow_dispatch:
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "STATE=green" >> "$GITHUB_ENV"

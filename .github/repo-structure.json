@@ -46,8 +46,11 @@
         "DISPATCHER_APP_ID",
         "DISPATCHER_APP_KEY",
         "LOG_KEY",
+        "LOG_OPEN_KEY",
         "REPORTER_APP_ID",
         "REPORTER_APP_KEY",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
         "WEBHOOK_SECRET"
       ],
       "hooks": [],
@@ -128,10 +131,6 @@
     {
       "id": "org-profile",
       "url": "https://github.com/termenbox"
-    },
-    {
-      "id": "container-image",
-      "url": "https://github.com/orgs/termenbox/packages/container/package/termenbox"
     }
   ],
   "sourceCalls": [

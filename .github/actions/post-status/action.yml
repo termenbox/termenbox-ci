@@ -4,7 +4,7 @@ inputs:
   app-id: { description: "The reporter app's id (secret REPORTER_APP_ID)", required: true }
   app-key: { description: "The reporter app's private key (secret REPORTER_APP_KEY)", required: true }
   sha: { description: Commit to mark, required: true }
-  context: { description: "Status context: ci, image, go-getter or docs", required: true }
+  context: { description: "Status context: ci, go-getter or docs", required: true }
   state: { description: "pending, success, failure or error", required: true }
   description: { description: Short text shown next to the status, default: '' }
 runs:

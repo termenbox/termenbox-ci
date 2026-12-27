@@ -13,14 +13,13 @@ class Tags(unittest.TestCase):
     def test_a_stable_tag_is_stable_and_feeds_latest_and_the_beta_alias(self):
         p = rp.from_tag("v0.2.0")
         self.assertEqual((p["channel"], p["version"], p["latest"], p["prerelease"]), ("stable", "0.2.0", True, False))
-        self.assertEqual(p["docker_tags"], ["latest", "0.2", "0.2.0"])
         self.assertEqual(p["aliases"], ["channel-beta"])
 
     def test_beta_and_rc_tags_are_beta_prereleases(self):
         for tag in ("v0.2.0-rc.1", "v0.2.0-beta.3"):
             p = rp.from_tag(tag)
             self.assertEqual((p["channel"], p["version"], p["core"]), ("beta", tag[1:], "0.2.0"))
-            self.assertEqual((p["prerelease"], p["latest"], p["docker_tags"]), (True, False, ["beta", tag[1:]]))
+            self.assertEqual((p["prerelease"], p["latest"], p["aliases"]), (True, False, ["channel-beta"]))
 
     def test_no_other_tag_reaches_a_release(self):
         for tag in ("v0.2.0-nightly", "v2026.10.22-nightly", "v0.2", "v0.2.0.1", "v01.2.3", "v1.2.3-alpha.1",
@@ -39,7 +38,7 @@ class Tags(unittest.TestCase):
     def test_a_nightly_has_a_dated_tag_and_a_prerelease_version(self):
         p = rp.nightly("0.1.36", "20261022")
         self.assertEqual((p["tag"], p["version"]), ("v2026.10.22-nightly", "0.1.36-nightly.20261022"))
-        self.assertEqual((p["docker_tags"], p["aliases"]), (["nightly", "0.1.36-nightly.20261022"], ["channel-nightly"]))
+        self.assertEqual(p["aliases"], ["channel-nightly"])
         self.assertEqual((p["prerelease"], p["latest"]), (True, False))
 
 

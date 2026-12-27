@@ -37,3 +37,9 @@ test("a job below a skippable job needs a status function", () => {
   const deep = approvalProblems(head + skippable + "  build:\n    needs: plan\n    if: ${{ !cancelled() }}\n  last:\n    needs: build\n    if: needs.build.result == 'success'\n");
   assert.deepEqual(deep.map((x) => x[1]), ["last"]);
 });
+test("the muscardin Environments are exempt in muscardin.yaml alone", () => {
+  const jobs = head + "  run:\n    environment: muscardin\n  sign:\n    environment: muscardin-signing\n";
+  assert.deepEqual(approvalProblems(jobs, "muscardin.yaml"), []);
+  assert.deepEqual(approvalProblems(jobs, "other.yaml").map((x) => x[1]), ["run", "sign"]);
+  assert.deepEqual(approvalProblems(head + "  sign:\n    environment: beta\n", "muscardin.yaml").map((x) => x[1]), ["sign"]);
+});

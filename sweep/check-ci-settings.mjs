@@ -9,7 +9,7 @@ import { loadConfig } from './check-repo-structure.mjs';
 // Secrets are never printed: only the names of failing checks leave this script.
 
 // Per-repo expectations come from the one map in .github/repo-structure.json, shared with check-repo-structure.mjs
-// (which also checks the public repos); this file adds the trust-root checks (pinned actions, Environments, GHCR, R2).
+// (which also checks the public repos); this file adds the trust-root checks (pinned actions, Environments, R2).
 const CFG = loadConfig();
 const expectation = (name) => {
   const x = CFG.repos[name];
@@ -32,9 +32,7 @@ export const GATED_ENVIRONMENTS = ['approve-beta', 'approve-stable', 'cloud'];
 export const BRANCH_ONLY_ENVIRONMENTS = ['beta', 'stable', 'security'];
 export const REPOS = { ci: expectation('termenbox-ci'), private: expectation('termenbox-source') };
 // Read anonymously (a pull token, then a tag list): it needs no `read:packages` scope and proves the package is public.
-export const GHCR_TOKEN_URL = 'https://ghcr.io/token?scope=repository:termenbox/termenbox:pull';
-export const GHCR_TAGS_URL = 'https://ghcr.io/v2/termenbox/termenbox/tags/list';
-export const EXPECTED = { ghcrStatus: 200, r2Status: 200 };
+export const EXPECTED = { r2Status: 200 };
 
 // The repo's own reusable workflows are not third-party code.
 const OWN_REPO_PATTERN = 'termenbox/termenbox-ci/*';
@@ -110,10 +108,9 @@ export function evaluate(s, spec) {
   return bad;
 }
 
-/** Checks outside a repo's settings: GHCR package visibility and the anonymous R2 probe. */
-export function evaluateExternal({ ghcrStatus, r2Status }) {
+/** Checks outside a repo's settings: the anonymous R2 probe. */
+export function evaluateExternal({ r2Status }) {
   const bad = [];
-  if (ghcrStatus !== EXPECTED.ghcrStatus) bad.push('ghcr-visibility');
   if (r2Status !== EXPECTED.r2Status) bad.push('r2-visibility');
   return bad;
 }
@@ -131,22 +128,12 @@ export async function probeStatus(url) {
   }
 }
 
-/** Status of an anonymous tag list of the image: 200 only when the package is public. */
-export async function probeGhcr(fetchFn = fetch) {
-  try {
-    const { token } = await (await fetchFn(GHCR_TOKEN_URL)).json();
-    return (await fetchFn(GHCR_TAGS_URL, { headers: { Authorization: `Bearer ${token}` } })).status;
-  } catch {
-    return 0;
-  }
-}
-
-export async function run({ get = ghGet, probe = probeStatus, ghcr = probeGhcr } = {}) {
+export async function run({ get = ghGet, probe = probeStatus } = {}) {
   const failing = [];
   for (const [key, spec] of Object.entries(REPOS)) {
     for (const n of evaluate(gather(get, spec.repo, spec), spec)) failing.push(`${key}:${n}`);
   }
-  for (const n of evaluateExternal({ ghcrStatus: await ghcr(), r2Status: await probe(R2_PROBE_URL) })) failing.push(`external:${n}`);
+  for (const n of evaluateExternal({ r2Status: await probe(R2_PROBE_URL) })) failing.push(`external:${n}`);
   return failing;
 }
 

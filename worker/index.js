@@ -1,7 +1,8 @@
 // Receives the private repo's GitHub webhooks and starts the ci repo. Holds no source and spends no Actions minutes.
 // Secrets (Worker secrets): WEBHOOK_SECRET (shared with the webhook), DISPATCHER_APP_ID and DISPATCHER_APP_KEY (the PKCS#8 key of
 // the dispatcher app, contents write on the ci repo only; a token of one hour is minted from them).
-// Only the sha, the base sha, the pull request number, the event kind and (for a tag) the tag name leave this Worker:
+// Only the sha, the base sha, the pull request number, the event kind, (for a tag) the tag name and (for a pull request push) the
+// sha the branch pointed to before it leave this Worker:
 // never a branch name, title, message or author.
 
 import { installationToken } from "./app-token.js";
@@ -45,7 +46,11 @@ export function plan(event, p) {
     if (!pr || !["opened", "synchronize", "reopened", "ready_for_review"].includes(p.action)) return null;
     if (!isSource(pr.head.repo)) return null; // never a fork
     if (!BRANCHES.includes(pr.base.ref)) return null;
-    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number) };
+    // A draft starts nothing (the owner, 2026-12-25; decision 0345): marking it ready starts the full set, and so does each push after that.
+    if (pr.draft === true) return null;
+    // before is the head the push replaced, so ci can tell an update of the base from a change of the pull request (ci.yaml, update-smoke)
+    const before = p.action === "synchronize" && /^[0-9a-f]{40}$/.test(p.before || "") ? p.before : "";
+    return { event: "pull_request", sha: pr.head.sha, base: pr.base.sha, pr: String(pr.number), action: p.action, before };
   }
   if (event === "issue_comment") {
     if (p.action !== "created" || !p.issue) return null;
@@ -93,7 +98,10 @@ export function typesFor(cp, p) {
     const types = ["source-pushed"];
     return mayChangeImage(p) ? [...types, "source-image"] : types;
   }
-  if (cp.event === "pull_request") return ["source-pushed"];
+  if (cp.event === "pull_request") {
+    // ready_for_review starts the full set once (source-ready), each push after it sends source-pushed (R171 2.1).
+    return [cp.action === "ready_for_review" ? "source-ready" : "source-pushed"];
+  }
   return ["source-comment"];
 }
 

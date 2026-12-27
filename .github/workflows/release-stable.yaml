@@ -1,9 +1,9 @@
 name: Release (stable)
 run-name: "Release (stable) · ${{ github.event.client_payload.pr && format('PR #{0}', github.event.client_payload.pr) || github.event.client_payload.tag || github.event.client_payload.event || 'manual' }}${{ github.event.client_payload.sha && format(' · {0}', github.event.client_payload.sha) || '' }}"
 
-# A tag vX.Y.Z on master publishes the stable release: binaries, tmux, a manifest signed by the stable key
+# A tag vX.Y.Z on master publishes the stable release: binaries, a manifest signed by the stable key
 # `r1` from the `stable` environment, and the GitHub "latest" release. It also moves channel-beta when this release is newer
-# than the last beta, because a beta server follows the stable line too. The Docker tags come from docker-build.yaml.
+# than the last beta, because a beta server follows the stable line too.
 # Run by hand it does everything but publish, so the pipeline can be tested.
 
 on:
@@ -55,13 +55,12 @@ jobs:
       version: ${{ steps.g.outputs.version }}
       tag: ${{ steps.g.outputs.tag }}
       aliases: ${{ steps.g.outputs.aliases }}
-      docker_tags: ${{ steps.g.outputs.docker_tags }}
       publish: ${{ steps.g.outputs.publish }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -72,7 +71,7 @@ jobs:
           branch: master
       - id: rt-commits
         name: Token for the next step (contents/statuses)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -107,14 +106,13 @@ jobs:
           {
             echo "run=true"; echo "publish=$publish"; echo "version=$version"; echo "tag=$tag"
             echo "aliases=$(jq -r '.aliases | join(" ")' <<<"$plan")"
-            echo "docker_tags=$(jq -r '.docker_tags | join(" ")' <<<"$plan")"
           } >> "$GITHUB_OUTPUT"
       # No signing job runs unless this step passes.
       # It also runs on a dry run, so a stale or open review shows up before a real tag does.
       - name: Token for the review repo
         id: reviews
         if: steps.g.outputs.run == 'true'
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -147,7 +145,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: gate-${{ strategy.job-index }}
@@ -209,8 +207,7 @@ jobs:
           # A slow refresh: a watch at the default 3 s costs about a thousand API calls an hour, the limit of this token.
           gh run watch "$id" -i 30 --exit-status >/dev/null || { echo "the full run of $SHA is red or was cancelled (run $id): a stable release needs a new commit with a green full run"; exit 1; }
 
-  # The release calls release-build.yaml, which also builds the image (its `Image` job) beside the binaries and records the
-  # digests of the finished tag for the signed manifest; the call needs packages and id-token write for that job.
+  # The build, signature and publish steps of the release.
   release:
     name: Release
     needs: [gate, full-ci]
@@ -218,12 +215,9 @@ jobs:
     permissions:
       contents: write
       deployments: write
-      id-token: write
-      packages: write
     uses: ./.github/workflows/release-build.yaml
     secrets: inherit
     with:
-      docker_tags: ${{ needs.gate.outputs.docker_tags }}
       channel: stable
       kid: r1
       version: ${{ needs.gate.outputs.version }}
@@ -238,3 +232,47 @@ jobs:
         Known and accepted for this release:
         - The web client at app.termenbox.dev is deployed after this release is published, once its bundle has been signed offline. Until then the previous client is served; it verifies this release's signed manifest in the same way.
         - The signing and update trust roots were reviewed by the maintainer's own process only, not by an independent human reader.
+
+  # The Android app carries the web client inside it, so a client change reaches phones only through a new APK. Once this
+  # release has published, this job starts the APK build of termenbox-native-ci at the release commit, named after the
+  # server version (v0.2.2 builds wrapper-0.2.2). It holds only the dispatcher app's key, minted for actions write on
+  # that one repository; the build there still waits for its own approval before it signs. It never turns the release
+  # red: a skipped or failed start is written to the run's summary.
+  apk:
+    name: Android APK
+    needs: [gate, release]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.run == 'true' && needs.gate.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Token for the wrapper repo (actions write)
+        id: native
+        if: needs.release.result == 'success'
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.DISPATCHER_APP_ID }}
+          app-key: ${{ secrets.DISPATCHER_APP_KEY }}
+          repository: termenbox/termenbox-native-ci
+          permissions: '{"actions":"write"}'
+      - name: Start the APK build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native.outputs.token }}
+          RELEASE: ${{ needs.release.result }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SHA: ${{ github.event.client_payload.sha }}
+          CHANNEL: stable
+        run: |
+          note() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          [ "$RELEASE" = success ] || { note "No APK build: the release finished $RELEASE."; exit 0; }
+          printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || { note "No APK build: $VERSION is not a version the APK takes."; exit 0; }
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { note "No APK build: no release commit."; exit 0; }
+          [ -n "$GH_TOKEN" ] || { note "No APK build: no token for termenbox-native-ci (the dispatcher app needs actions write there)."; exit 0; }
+          tag="wrapper-$VERSION"
+          if gh workflow run build.yaml -R termenbox/termenbox-native-ci -f sha="$SHA" -f tag="$tag" -f channel="$CHANNEL"; then
+            note "APK build started in termenbox-native-ci: tag $tag, channel $CHANNEL, commit $SHA."
+          else
+            note "The APK build did not start (tag $tag): start it by hand with the same inputs."
+          fi

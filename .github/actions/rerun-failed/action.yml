@@ -1,0 +1,49 @@
+name: Re-run the failed tests once
+description: After a failed test step, runs the tests that failed one more time and reports which passed. It never changes a result, never hides a failure and prints counts only (the log of this repository is public). Names go to the finish step, which posts them to the private source repo.
+inputs:
+  kind: { description: "cargo (Rust tests, by test name) or vitest (client tests, by test file)", required: true }
+  status: { description: "The calling job's status (job.status). Only `failure` runs anything.", default: '' }
+  job: { description: Job name for the report, default: '' }
+  secrets: { description: "Secret values of the calling job, scrubbed from every name written (same value as the finish step's)", default: '' }
+  cargo-args: { description: "cargo only: the flags the job's own test command uses before `--` (features, packages, profile), so the re-run reuses its build", default: '--workspace' }
+  filter: { description: "vitest only: the package filter the test run uses, as pnpm takes it", default: '' }
+runs:
+  using: composite
+  steps:
+    - id: rerun
+      if: ${{ inputs.status == 'failure' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        FILTER: ${{ inputs.filter }}
+        CARGO_ARGS: ${{ inputs.cargo-args }}
+        SCRUB_SECRETS: ${{ inputs.secrets }}
+        JOB: ${{ inputs.job || github.job }}
+        SHA: ${{ github.event.client_payload.sha || github.sha }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        # Nothing here may reach the public log: every command writes to files, and the quiet log is encrypted by the finish step.
+        py="$GITHUB_ACTION_PATH/../../../scripts/rerun_failed.py"
+        q="$RUNNER_TEMP/quiet.log"; names="$RUNNER_TEMP/rerun-names.txt"; out="$RUNNER_TEMP/rerun.out"
+        rm -f "$names" "$out" "$RUNNER_TEMP/rerun-summary.txt" "$RUNNER_TEMP/flaked-comment.md"
+        [ -f "$q" ] || exit 0
+        got="$(python3 "$py" names --kind "$KIND" --log "$q" --out "$names" 2>/dev/null)" || exit 0
+        case "$got" in
+          *" run") ;;
+          0*) echo "Re-run of failed tests: none to re-run (the failure names no test)." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+          *) echo "Re-run of failed tests: ${got% *} failed, too many to re-run; this is a broken change, not a flake." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+        esac
+        mapfile -t list < "$names"
+        case "$KIND" in
+          cargo) args=(--exact); for n in "${list[@]}"; do args+=("$n"); done  # libtest takes --exact once, before every name
+                 cargo test $CARGO_ARGS --no-fail-fast -- "${args[@]}" > "$out" 2>&1 || true ;;
+          vitest) if [ -n "$FILTER" ]; then pnpm --filter "$FILTER" exec vitest run "${list[@]}" > "$out" 2>&1 || true
+                  else pnpm exec vitest run "${list[@]}" > "$out" 2>&1 || true; fi ;;
+        esac
+        cat "$out" >> "$q"
+        python3 "$py" report --kind "$KIND" --names "$names" --rerun "$out" --job "$JOB" --sha "$SHA" --run-url "$RUN_URL" \
+          --summary "$RUNNER_TEMP/rerun-summary.txt" --comment "$RUNNER_TEMP/flaked-comment.md" 2>/dev/null || { rm -f "$RUNNER_TEMP/flaked-comment.md"; exit 0; }
+        cat "$RUNNER_TEMP/rerun-summary.txt" >> "$GITHUB_STEP_SUMMARY"
+        rm -f "$names" "$out"
+        exit 0

@@ -3,13 +3,23 @@ run-name: "CI · ${{ github.event.client_payload.pr && format('PR #{0}', github.
 
 on:
   repository_dispatch:
-    types: [source-pushed]
+    types: [source-pushed, source-ready]
   workflow_dispatch:
     inputs:
       sha:
         description: 'Source commit to run on (a test of this workflow from a ci-repo branch); empty means the head of develop'
         type: string
         required: true
+        default: ''
+      repeat-script:
+        description: 'A reproduction: the name of one script under packages/client/e2e/ to run alone; every other job then skips. Empty runs the normal CI'
+        type: string
+        required: false
+        default: ''
+      repeat-count:
+        description: 'How many times the repeat runs the script at once (1 to 20; empty means 1)'
+        type: string
+        required: false
         default: ''
 
 permissions:
@@ -30,7 +40,7 @@ env:
 # This file is canonical for the build setup: release-build.yaml follows it (same cargo env, same cache keys, the
 # bundled tmux restored from what the tmux job saved) and never writes the caches itself.
 concurrency:
-  group: ci-${{ github.event.client_payload.event || 'manual' }}-${{ github.event.client_payload.event == 'pull_request' && format('pr-{0}', github.event.client_payload.pr) || (github.event.client_payload.sha || inputs.sha) }}
+  group: ci-${{ github.event.client_payload.event || 'manual' }}-${{ github.event.client_payload.event == 'pull_request' && format('pr-{0}', github.event.client_payload.pr) || (github.event.client_payload.sha || inputs.sha) }}${{ inputs.repeat-script != '' && format('-repeat-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event.client_payload.event == 'pull_request' }}
 
 # Caches (Swatinem/rust-cache) are written only by pushes to master/develop (save-if). A PR restores from its base
@@ -40,10 +50,12 @@ concurrency:
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
 #   client                                        (typecheck, build, unit tests, bundle gate)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
+#   quarantine                                    (the listed flaky tests, run with retries; never blocks, not in `ci`)
+#   repeat                                        (a manual dispatch with `repeat-script`: one e2e script N times, counts only; no other job runs)
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
-#   e2e, browsers-real        needs rust-build, pages, tmux (real server binary, the bundled tmux); e2e also browser-host (the device browser host binary)
-#   static (x86_64, aarch64) -> e2e-static (+ pages, tmux), installer (+ tmux)
+#   e2e, browsers-real        needs rust-build, pages (real server binary); e2e also browser-host (the device browser host binary)
+#   static (x86_64, aarch64) -> e2e-static (+ pages), installer
 #   ci                                            (single result for branch protection)
 
 jobs:
@@ -67,14 +79,15 @@ jobs:
       client: ${{ steps.scope.outputs.client }}
       installer: ${{ steps.scope.outputs.installer }}
       smoke: ${{ steps.scope.outputs.smoke }}
+      update_smoke: ${{ steps.scope.outputs.update_smoke }}
       browsers_matrix: ${{ steps.matrices.outputs.browsers }}
       real_matrix: ${{ steps.matrices.outputs.real }}
       static_matrix: ${{ steps.matrices.outputs.static }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
       - if: ${{ !cancelled() }}
-        uses: termenbox/termenbox-ci/.github/actions/post-status@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/post-status@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -83,24 +96,73 @@ jobs:
           state: pending
           description: running
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
       - name: Token to read the pull request's files
         id: files-token
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          permissions: '{"pull_requests":"read"}'
+          permissions: '{"pull_requests":"read","contents":"read","statuses":"read"}'
+      # The file list is fetched here by an inline `gh` call; the Scope step below runs a script of the source and holds no token.
+      - name: List the pull request's paths  # no-key-check: inline gh call with the read-only files token; no source file runs in it
+        if: github.event.client_payload.event == 'pull_request'
+        env:
+          GH_TOKEN: ${{ steps.files-token.outputs.token }}
+          PR: ${{ github.event.client_payload.pr }}
+        run: |
+          gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > paths.txt || : > paths.txt
+      # update-smoke: a push that only merges the base into a head whose `ci` was green, where what the base
+      # brought in touches no path, package or shared file of the pull request, runs the smoke set. Every doubt reads as "full":
+      # a failed lookup, a list cut at 300 files, a merge that changed a file the base did not.
+      - name: Read the shape of the update  # no-key-check: inline gh and jq text with the read-only files token; no source file runs in it
+        id: shape
+        if: github.event.client_payload.event == 'pull_request' && github.event.client_payload.before != ''
+        env:
+          GH_TOKEN: ${{ steps.files-token.outputs.token }}
+          SHA: ${{ github.event.client_payload.sha }}
+          BEFORE: ${{ github.event.client_payload.before }}
+          BASE: ${{ github.event.client_payload.base }}
+        run: |
+          R=repos/termenbox/termenbox-source
+          no() { echo "full run: $1"; echo "update_smoke=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          for v in "$SHA" "$BEFORE" "$BASE"; do case "$v" in *[!0-9a-f]* | "") no "bad sha" ;; esac; done
+          prev=$(gh api "$R/commits/$BEFORE/status" --jq '[.statuses[] | select(.context == "ci")] | first | (.state // "") + " " + (.description // "")') || no "no status of the previous head"
+          case "$prev" in "success update-smoke"*) no "the previous head ran update-smoke only" ;; "success "*) ;; *) no "the previous head's ci was not green" ;; esac
+          parents=$(gh api "$R/commits/$SHA" --jq '[.parents[].sha] | join(" ")') || no "no head commit"
+          set -- $parents
+          [ "$#" = 2 ] && [ "$1" = "$BEFORE" ] || no "not a merge into the previous head"
+          p2=$2
+          # the second parent is the base, or a commit on it
+          gh api "$R/compare/$p2...$BASE" --jq '.status' | grep -qx -e ahead -e identical || no "the merged commit is not on the base"
+          T=${RUNNER_TEMP:-.}
+          gh api "$R/compare/$BEFORE...$SHA" > "$T/head.json" || no "no compare of the head"
+          gh api "$R/compare/$BEFORE...$p2" > "$T/base.json" || no "no compare of the base side"
+          [ "$(jq '((.files | type) == "array") and ((.files | length) < 300)' "$T/head.json" "$T/base.json" | sort -u)" = true ] || no "a file list is missing or reached its limit"
+          jq -r '.files[] | .filename, (.previous_filename // empty)' "$T/head.json" | sort -u > "$T/head.txt"
+          jq -r '.files[] | .filename, (.previous_filename // empty)' "$T/base.json" | sort -u > "$T/base.txt"
+          grep -q . "$T/base.txt" || no "the base brought nothing"
+          [ -z "$(comm -23 "$T/head.txt" "$T/base.txt")" ] || no "the merge changed a file the base did not"
+          grep -q . paths.txt || no "no list of the pull request's paths"
+          [ "$(wc -l < paths.txt)" -lt 3000 ] || no "the pull request's path list may be cut"
+          grep -qxF -f "$T/base.txt" paths.txt && no "the base and the pull request touch one path"
+          # a root file (a manifest, a lockfile, a toolchain pin) or a build or workflow folder the base changed can affect every part
+          grep -qE '^[^/]+$|^(\.github|\.cargo|docker)/' "$T/base.txt" && no "the base changed a shared file"
+          key() { awk -F/ '{ if (($1 == "packages" || $1 == "docs") && NF > 2) print $1 "/" $2; else if (NF > 1) print $1; else print "." }' | sort -u; }
+          key < "$T/base.txt" > "$T/base.keys"; key < paths.txt > "$T/pr.keys"
+          [ -z "$(comm -12 "$T/base.keys" "$T/pr.keys")" ] || no "the base and the pull request touch one package"
+          echo "update-smoke: the base brought $(wc -l < "$T/base.txt") paths, none shared with the pull request"
+          echo "update_smoke=true" >> "$GITHUB_OUTPUT"
       - name: Scope
         id: scope
         env:
-          GH_TOKEN: ${{ steps.files-token.outputs.token }}
           EVENT: ${{ github.event.client_payload.event }}
           PR: ${{ github.event.client_payload.pr }}
+          UPDATE_SMOKE: ${{ steps.shape.outputs.update_smoke }}
         run: |
           if [ "$EVENT" = push ]; then
             # A push repeats the run its pull request passed: build, lint, unit tests and one Chromium leg, and the
@@ -115,8 +177,16 @@ jobs:
             echo '[]' > skip_static.json
           else
             # A failed or empty lookup reads as "everything changed": the script then turns every job on.
-            gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > paths.txt || : > paths.txt
-            sh .github/scripts/ci-scope.sh < paths.txt | tee -a "$GITHUB_OUTPUT"
+            [ -f paths.txt ] || : > paths.txt
+            sh .github/scripts/ci-scope.sh < paths.txt > scope.txt
+            if [ "$UPDATE_SMOKE" = true ] && grep -qx 'code=true' scope.txt; then
+              # An update of the base the pull request does not touch runs the smoke set, as a push does; a change that already skips the code jobs stays as cheap as it was.
+              printf 'code=true\nscripted=true\nmedia=true\nserver=true\nclient=true\ninstaller=true\nsmoke=true\nupdate_smoke=true\n' | tee -a "$GITHUB_OUTPUT"
+              echo '[{"engine":"firefox"},{"engine":"webkit"},{"engine":"chromium","runs":"desktop:1440x900:2"}]' > skip.json
+              echo '[]' > skip_static.json
+              exit 0
+            fi
+            tee -a "$GITHUB_OUTPUT" < scope.txt
             echo 'smoke=false' | tee -a "$GITHUB_OUTPUT"
             # A pull request runs one desktop and one phone size, not every size: Chromium at 1440x900, WebKit (the proxy for
             # iOS Safari 16.4+) at 1440x900 and on the phone, only when the client changed, and the real server on Chromium
@@ -166,33 +236,36 @@ jobs:
           echo "real=$(pick real.json skip.json)" | tee -a "$GITHUB_OUTPUT"
           echo "static=$(pick static.json skip_static.json)" | tee -a "$GITHUB_OUTPUT"
 
+      # Report only: runs the tests that failed once more and says which passed. The job above stays red either way.
+      - if: failure()
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          kind: vitest
+          status: ${{ job.status }}
+          filter: termenbox-client
+
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: changes-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   client:
     name: Client (typecheck, build)
     needs: changes
     # Also on a server-only change: the client's unit tests read fixtures the server writes (secure vectors, the status frame).
-    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
       docs: ${{ steps.docs.outcome }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -294,30 +367,26 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: client-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+          results: 'true'
 
   # The optional wrappers: the icon and bridge generators, the injected bridge and the Electron
   # main process with its navigation/CSP tests. Platform builds still need their own hosts (R76 step 5); this
   # keeps the shared native code from rotting in the meantime.
   native:
     name: Native wrappers (assets, bridge, electron)
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -363,29 +432,84 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: native-${{ strategy.job-index }}
           status: ${{ job.status }}
+
+  android:
+    name: Android wrapper (compile, unit tests)
+    needs: changes
+    if: inputs.repeat-script == '' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # The launcher icons and splash are not committed, and resource linking needs them.
+      - name: Generate the icons and splash from assets/icon.svg
+        run: pnpm --filter termenbox-native run build:assets
+
+      # `cap sync` writes the Gradle plugin projects the app depends on. The tests read no web asset, so a stub page
+      # stands in for the client build.
+      - name: Sync the Capacitor plugins
+        run: |
+          mkdir -p packages/client/dist
+          printf '<!doctype html><html><head></head><body></body></html>\n' > packages/client/dist/index.html
+          pnpm --filter termenbox-native exec cap sync android
+
+      # Compiles every Java source of the app (plugins and MainActivity included) and runs its JUnit tests.
+      - name: Test the Android app
+        id: android-test
+        working-directory: packages/native/android
+        run: ./gradlew --no-daemon testReleaseUnitTest
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: android-${{ strategy.job-index }}
+          status: ${{ job.status }}
 
   rust-lint:
     name: Rust (fmt, clippy)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -410,16 +534,10 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: rust-lint-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The release server binary the browser jobs drive. Nothing else runs in this job, so e2e and browsers-real start as
   # soon as it is compiled instead of waiting for clippy and the debug test build.
@@ -432,9 +550,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -501,29 +619,23 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: rust-build-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   rust-test:
     name: Rust (tests)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -539,14 +651,20 @@ jobs:
           shared-key: rust-test
           save-if: ${{ github.event.client_payload.event == 'push' }}
 
-      - name: Install tmux (end-to-end tests drive real sessions)
-        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Check the quarantine list
+        if: hashFiles('scripts/quarantine.mjs') != ''
+        run: node scripts/quarantine.mjs lint
+
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts
+        if: hashFiles('scripts/ssh-fixture.sh') != ''
+        run: sh scripts/ssh-fixture.sh
 
       - name: Run tests
-        run: cargo test --workspace
-        env:
-          # The container updater's test uses the runner's Docker and a local registry.
-          TERMENBOX_E2E_DOCKER: "1"
+        run: |
+          skip=""
+          if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
+          cargo test --workspace -- $skip
 
       # The vendored engines are upstream plus the patch series in the repo: a hand edit of vendor/ or a lost patch fails here.
       # The engine-agreement differential run (avt against the Tenon engine) is part of `cargo test --workspace` above.
@@ -566,18 +684,98 @@ jobs:
           sh .github/scripts/test-check-pins.sh
           sh .github/scripts/test-ci-scope.sh
 
+      # Report only: runs the tests that failed once more and says which passed. The job above stays red either way.
+      - if: failure()
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/rerun-failed@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          kind: cargo
+          status: ${{ job.status }}
+
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: rust-test-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
+
+  # The tests in the source's quarantine list. The blocking jobs skip them; this job still runs every one on every pull
+  # request, retries a failure twice (the only place a retry exists) and reports counts only in the run summary (this log is public). It is
+  # not in the `ci` job's needs and not a required check, so a red here never blocks a merge. A listed test that no
+  # longer exists fails the job, so a renamed test cannot leave the list quietly.
+  quarantine:
+    name: Rust (quarantined tests)
+    needs: changes
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+
+      # The same lint as the blocking job: a malformed entry or a kind this job cannot run fails here, not silently.
+      - name: Check the quarantine list
+        if: hashFiles('scripts/quarantine.mjs') != ''
+        run: node scripts/quarantine.mjs lint
+
+      - name: Count the list
+        id: list
+        run: |
+          n=0
+          if [ -f scripts/quarantine.mjs ]; then n="$(node scripts/quarantine.mjs count)"; fi
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          [ "$n" != 0 ] || echo "Quarantine: no tests listed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Rust toolchain
+        if: steps.list.outputs.count != '0'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      # Restores what rust-test saved; never writes (the blocking job owns the cache).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.list.outputs.count != '0'
+        with:
+          shared-key: rust-test
+          save-if: 'false'
+
+      # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
+      - name: Start the sshd test hosts
+        if: hashFiles('scripts/ssh-fixture.sh') != '' && steps.list.outputs.count != '0'
+        run: sh scripts/ssh-fixture.sh
+
+      - name: Run the quarantined tests (up to 3 attempts)
+        if: steps.list.outputs.count != '0'
+        env:
+          LISTED: ${{ steps.list.outputs.count }}
+        run: |
+          only="$(node scripts/quarantine.mjs only rust)"
+          attempt=1
+          while :; do
+            cargo test --workspace -- $only 2>&1 | tee "$RUNNER_TEMP/quarantine.out"
+            status=${PIPESTATUS[0]}
+            # libtest passes a run in which a name matched nothing: count what ran, so a stale entry fails.
+            ran="$(awk '/^test result:/ { n += $4 } END { print n + 0 }' "$RUNNER_TEMP/quarantine.out")"
+            if [ "$status" = 0 ] && [ "$ran" -ge "$LISTED" ]; then result=passed; break; fi
+            if [ "$status" = 0 ]; then result="missing: $ran of $LISTED ran"; break; fi
+            [ "$attempt" -lt 3 ] || { result=failed; break; }
+            attempt=$((attempt + 1))
+          done
+          echo "Quarantine: $LISTED listed, $result after $attempt attempt(s)." >> "$GITHUB_STEP_SUMMARY"
+          [ "$result" = passed ] || { echo "::error::quarantine $result"; exit 1; }
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: quarantine-${{ strategy.job-index }}
+          status: ${{ job.status }}
 
   # The client and the probe pages the jobs that wait for the server binary drive, built once beside `rust-build`. Each of
   # them used to run `pnpm install` and `e2e:build` itself (about a minute); they now download this. `browsers` has no
@@ -591,9 +789,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -631,31 +829,25 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: pages-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The device browser's host binary (R155), outside the cargo workspace: its own tests and clippy, and the binary the
   # device-browser e2e drives over its standard streams. The runner's Chrome is the browser.
   browser-host:
     name: Device browser host (build and tests)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -700,13 +892,10 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: browser-host
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
 
   # Real Chrome against the real server binary: login and claim over WebRTC, typing, reconnect with screen replay,
   # plus the resource gates (server RSS with 10 sessions, CPU while output streams). Only GitHub is a stand-in.
@@ -715,8 +904,8 @@ jobs:
   # add a number to `shard`.
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [changes, rust-build, pages, tmux, browser-host]
-    if: needs.changes.outputs.smoke != 'true'
+    needs: [changes, rust-build, pages, browser-host]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -726,9 +915,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -748,19 +937,6 @@ jobs:
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
       - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: ${{ runner.temp }}/tmux-bin
-
-      # The tmux the product bundles (and users run), not the distribution's: the browser scripts drive real sessions with it.
-      - name: Put the bundled tmux first on PATH
-        shell: bash
-        run: |
-          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
-          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/tmux-bin/tmux" -V
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -806,16 +982,85 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: e2e-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
+
+  # The Decision view speed meter (e2e/decision-speed.mjs in the source). Not in the `ci` job's needs: it reports numbers and
+  # holds no target yet.
+  decision-speed:
+    name: Decision view speed meter (report only)
+    needs: [changes, rust-build, pages]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      - name: Check the built pages
+        run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
+
+      # Only the script's `meter` lines reach the log: scenario names and numbers. Everything else goes to the sealed log.
+      - name: Read the meter (numbers only)
+        shell: bash
+        working-directory: packages/client
+        env:
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+        run: |
+          set +e
+          # A commit from before the meter has no script: nothing to read.
+          [ -f e2e/decision-speed.mjs ] || { echo "meter: not in this commit"; exit 0; }
+          # Streamed line by line, so a job that times out has printed what it read.
+          node e2e/suite.mjs decision-speed 2>> "$RUNNER_TEMP/quiet.log" \
+            | tee -a "$RUNNER_TEMP/quiet.log" \
+            | grep --line-buffered -E '^meter [A-Za-z0-9_=. -]+$' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          exit "$rc"
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: decision-speed
+          status: ${{ job.status }}
 
   # The browser binaries and their OS deps (GStreamer + codec stack for WebKit) are baked into the
   # CI image (docker/Dockerfile.ci, .github/workflows/ci-image.yaml); the matrix jobs start from it
@@ -826,7 +1071,7 @@ jobs:
   browsers:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
     needs: changes
-    if: needs.changes.outputs.scripted == 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.scripted == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -837,9 +1082,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -859,6 +1104,12 @@ jobs:
 
       # The client imports the generated Tenon module (packages/tenon/pkg) on the Tenon branches; this job holds no deploy credential,
       # so the toolchain may run here. A ref without the action (develop and master until Tenon lands) skips it.
+      # The Firefox and WebKit legs run in the CI image, which has no C linker: `cargo install wasm-pack` in the action below
+      # stops with "linker `cc` not found". The Chromium leg runs on the runner, which has one.
+      - name: Install a C linker for the wasm toolchain (container legs)
+        if: matrix.engine != 'chromium' && hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
+        run: command -v cc >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev; }
+
       - if: hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
         uses: ./.github/actions/tenon-wasm
 
@@ -901,16 +1152,11 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: browsers-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+          results: 'true'
 
   # R36: the same engines against the real server binary and real tmux (attach, switch, reconnect, keys, selection, mouse
   # reporting, resize, the 720/1024 breakpoints). WebSocket only; WebRTC and the resource gates stay in the Chromium job above.
@@ -927,7 +1173,7 @@ jobs:
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
     needs: [changes, rust-build, static, pages]
-    if: needs.changes.outputs.smoke != 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -938,10 +1184,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1021,23 +1267,102 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: browsers-real-${{ strategy.job-index }}
           status: ${{ job.status }}
+          results: 'true'
+
+  # A reproduction, not a full run: a manual dispatch with `repeat-script` set runs that one script of the client's e2e
+  # folder `repeat-count` times at once (at most 20) and reports counts only. Every other job skips such a dispatch.
+  # The script name is read from the event file, never from an env or a log line, and the summary holds numbers only.
+  repeat:
+    name: Repeat one script
+    needs: [changes, rust-build, pages]
+    if: github.event_name == 'workflow_dispatch' && inputs.repeat-script != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/pnpm-restore
+
+      # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      - name: Check the built pages
+        run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
+
+      - name: Run the script N times at once
+        working-directory: packages/client
+        env:
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+        run: |
+          summary() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          script="$(jq -r '.inputs["repeat-script"] // ""' "$GITHUB_EVENT_PATH")"
+          count="$(jq -r '.inputs["repeat-count"] // ""' "$GITHUB_EVENT_PATH")"
+          case "$count" in ''|*[!0-9]*) count=1 ;; esac
+          [ "${#count}" -le 2 ] || count=20
+          [ "$count" -ge 1 ] || count=1
+          [ "$count" -le 20 ] || count=20
+          script="${script%.mjs}"
+          case "$script" in ''|*[!A-Za-z0-9_-]*) summary "Repeat: the script input is not a plain name."; exit 1 ;; esac
+          [ -f "e2e/$script.mjs" ] || { summary "Repeat: no such script."; exit 1; }
+          for i in $(seq 1 "$count"); do
+            d="$RUNNER_TEMP/repeat/$i"
+            mkdir -p "$d/art"
+            ( E2E_ARTIFACTS="$d/art" node "e2e/$script.mjs" > "$d/out.log" 2>&1; echo $? > "$d/rc" ) &
+          done
+          wait
+          pass=0
+          for i in $(seq 1 "$count"); do
+            [ "$(cat "$RUNNER_TEMP/repeat/$i/rc" 2>/dev/null)" = 0 ] && pass=$((pass + 1))
+          done
+          fail=$((count - pass))
+          summary "Repeat: $count runs, $pass passed, $fail failed."
+          [ "$fail" = 0 ] || { echo "::error::repeat: $fail of $count failed"; exit 1; }
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: repeat-${{ strategy.job-index }}
+          status: ${{ job.status }}
 
   # The native host mode ships one static musl binary per architecture: no glibc, no OpenSSL,
   # nothing to install. Build both on the native runners and fail if anything is linked dynamically.
   static:
     name: Static binary (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -1047,9 +1372,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1147,31 +1472,25 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: static-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The same end-to-end test as above against the static binary, so musl-specific problems (DNS, DTLS, PTY, the
   # directory announce) cannot reach a release unnoticed.
   e2e-static:
     name: Browser end-to-end with the static binary
-    needs: [changes, static, pages, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    needs: [changes, static, pages]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1191,19 +1510,6 @@ jobs:
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
       - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: ${{ runner.temp }}/tmux-bin
-
-      # The tmux the product bundles (and users run), not the distribution's: the browser scripts drive real sessions with it.
-      - name: Put the bundled tmux first on PATH
-        shell: bash
-        run: |
-          chmod +x "$RUNNER_TEMP/tmux-bin/tmux"
-          echo "$RUNNER_TEMP/tmux-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/tmux-bin/tmux" -V
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1228,146 +1534,18 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: e2e-static-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
-  # The bundled tmux, built from the pinned sources and put through its gate (static, runs with an
-  # empty PATH and no terminfo, drives a session in control mode). The installer job installs this very binary.
-  #
-  # The build does not depend on the version or the commit, only on the pinned sources in build-tmux.sh, so it is cached
-  # by the hash of that script: a hit skips the toolchain install and the build, and the gate runs either way.
-  # Both architectures are built here because the releases ship both and restore exactly these entries (a release run
-  # only reads them). Only the x86_64 binary is uploaded as an artifact, as before; the installer job uses that one.
-  # The cache is written by pushes only, after the gate has passed. Keep every input of the build inside build-tmux.sh
-  # (or add the other files to the hash below), or a change to them will not rebuild.
-  tmux:
-    name: Bundled tmux (static, ${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        # The legs of the static binary (a pull request skips aarch64: its tmux is a cache hit nobody downloads there).
-        include: ${{ fromJSON(needs.changes.outputs.static_matrix) }}
-    outputs:
-      fail: ${{ steps.finish.outputs.summary }}
-    steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-
-      - name: Restore the tmux build
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: tmux-${{ matrix.arch }}-${{ hashFiles('.github/scripts/build-tmux.sh') }}
-
-      - name: Name the apt cache
-        if: steps.cache.outputs.cache-hit != 'true'
-        id: apt-key
-        run: echo "key=apt-tmux-${{ matrix.arch }}-${ImageVersion:-0}-musl-tools-bison" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the apt packages
-        if: steps.cache.outputs.cache-hit != 'true'
-        id: apt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/apt-debs
-          key: ${{ steps.apt-key.outputs.key }}
-
-      - name: Install the musl toolchain
-        id: apt-install
-        if: (steps.cache.outputs.cache-hit != 'true') && steps.apt.outputs.cache-hit != 'true'
-        run: |
-          # The packages come from the cache when it has them, so a run does not depend on the Ubuntu mirrors; a
-          # miss installs them (retrying a mirror that does not answer) and keeps the downloaded .deb files.
-          ok=0
-          for wait in 0 10 30; do
-            sleep "$wait"
-            if sudo apt-get update && sudo apt-get install -y musl-tools bison; then ok=1; break; fi
-            # No Ubuntu host answered (the whole ubuntu.com zone can be down): take the next try from a mirror under
-            # another name. apt still checks the signed Release files, so the host adds no trust.
-            base=https://mirror.us.leaseweb.net/ubuntu/
-            [ "$(dpkg --print-architecture)" = amd64 ] || base=https://mirror.us.leaseweb.net/ubuntu-ports/
-            sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://[a-z0-9.-]*ubuntu\.com/ubuntu(-ports)?/)#$base#g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-          done
-          [ "$ok" = 1 ]
-          mkdir -p ~/apt-debs
-          if ls /var/cache/apt/archives/*.deb >/dev/null 2>&1; then
-            cp /var/cache/apt/archives/*.deb ~/apt-debs/
-            echo "saved=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install the cached apt packages
-        if: (steps.cache.outputs.cache-hit != 'true') && steps.apt.outputs.cache-hit == 'true'
-        run: sudo dpkg -i ~/apt-debs/*.deb
-
-      - name: Save the apt packages
-        if: github.event.client_payload.event == 'push' && steps.apt-install.outputs.saved == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/apt-debs
-          key: ${{ steps.apt-key.outputs.key }}
-
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: .github/scripts/build-tmux.sh tmux-out
-
-      - name: Gate
-        run: .github/scripts/check-tmux.sh tmux-out/tmux
-
-      - name: Save the tmux build
-        if: github.event.client_payload.event == 'push' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.arch == 'x86_64'
-        with:
-          name: tmux-musl-x86_64
-          path: |
-            tmux-out/tmux
-            tmux-out/tmux-COPYING
-            tmux-out/tmux-libevent-LICENSE
-            tmux-out/tmux-ncurses-COPYING
-          retention-days: 1
-
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          key: ${{ secrets.LOG_KEY }}
-          name: tmux-${{ strategy.job-index }}
-          status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The native installer run for real: a machine with systemd, a release signed with a throwaway
   # key, then install, install again, a refused tampered release, and a revert that restores the machine.
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
-    needs: [changes, static, tmux]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
+    needs: [changes, static]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1378,10 +1556,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1392,14 +1570,9 @@ jobs:
           name: termenbox-server-musl-x86_64
           path: release
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: tmux-musl-x86_64
-          path: tmux-dist
-
-      - name: Make signed test releases (0.1.0, a newer one, a broken one, a frozen one), each with the bundled tmux
+      - name: Make signed test releases (0.1.0, a newer one, a broken one, a frozen one); the install ships no tmux (decision 0374)
         # The EE build, when this branch has one, is the other edition release2 offers the switch scenario.
-        run: .github/scripts/make-test-releases.sh release/termenbox-server work tmux-dist $([ -f release/termenbox-server-ee ] && echo release/termenbox-server-ee)
+        run: .github/scripts/make-test-releases.sh release/termenbox-server work "" $([ -f release/termenbox-server-ee ] && echo release/termenbox-server-ee)
 
       - name: Start a machine with systemd
         run: |
@@ -1426,76 +1599,10 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: installer-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
-
-  # The container install and its updater run for real: a machine with systemd and the runner's Docker
-  # daemon, a local registry, and signed manifests that name the images by digest.
-  container-installer:
-    name: Container installer
-    needs: [changes, static]
-    if: needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      fail: ${{ steps.finish.outputs.summary }}
-    steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: termenbox-server-musl-x86_64
-          path: release
-
-      - name: Start a machine with systemd and the runner's Docker
-        run: |
-          mkdir -p "$RUNNER_TEMP/work"
-          chmod +x release/termenbox-server
-          # The socket is mounted outside /var/run, which the machine's systemd replaces with a tmpfs.
-          docker run -d --name machine --privileged --cgroupns=host --network host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-            -v /var/run/docker.sock:/docker.sock -v "$(readlink -f "$(which docker)")":/usr/local/bin/docker:ro \
-            -v "$RUNNER_TEMP/work:$RUNNER_TEMP/work" -v "$PWD/.github/scripts:/scripts:ro" -v "$TB_RELEASE_TOOLS:/release-tools:ro" \
-            -v "$PWD/packages/client/installer/install.sh:/install.sh:ro" -v "$PWD/packages/client/public/uninstall.sh:/uninstall.sh:ro" \
-            -v "$PWD/release/termenbox-server:/server:ro" jrei/systemd-debian:12
-          sleep 8
-          # If the image's own Ubuntu hosts do not answer, install from a mirror under another name (apt still checks
-          # the signed Release files). Debian images have no ubuntu.com source, so the rewrite leaves them alone.
-          docker exec machine sh -c 'apt-get update -qq; apt-get install -y -qq curl openssh-client ca-certificates iproute2 python3 >/dev/null || { sed -i -E "s#https?://[a-z0-9.-]*ubuntu\.com/ubuntu/#http://mirror.us.leaseweb.net/ubuntu/#g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; apt-get update -qq && apt-get install -y -qq curl openssh-client ca-certificates iproute2 python3 >/dev/null; }'
-
-      - name: Install, update by digest, roll back an unhealthy image, uninstall
-        run: docker exec -e DOCKER_HOST=unix:///docker.sock machine sh /scripts/test-container-install.sh /server "$RUNNER_TEMP/work"
-
-      - name: Logs (on failure)
-        if: failure()
-        run: docker logs termenbox-ci 2>&1 | tail -50
-
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          key: ${{ secrets.LOG_KEY }}
-          name: container-installer-${{ strategy.job-index }}
-          status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # One result for branch protection: require this check instead of the individual jobs, and the graph above can be
   # reshaped without touching the repository settings again. A skipped job is a failure unless `changes` said the pull
@@ -1506,6 +1613,7 @@ jobs:
   # Runs on `pull_request` with the default token only; a fork's token is read-only, so its comment step is allowed to fail.
   security-surface:
     name: Security surface
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1513,13 +1621,33 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      # The token that reads the pull request's files is minted before any source code runs; it can read and nothing else.
+      - name: Token to read the pull request's files
+        id: files-token
+        if: github.event.client_payload.event == 'pull_request'
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"pull_requests":"read"}'
+
+      # The list of changed paths is fetched here, before any source code runs: the token is used by this inline `gh` call only.
+      - name: List the pull request's paths  # no-key-check: inline gh call with the read-only files token; no source file runs in it
+        if: github.event.client_payload.event == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.files-token.outputs.token }}
+          PR: ${{ github.event.client_payload.pr }}
+        run: gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/paths.txt"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -1530,35 +1658,71 @@ jobs:
           node --test scripts/check-security-surface.test.mjs scripts/check-security-review.test.mjs scripts/check-release-gate.test.mjs scripts/bundle-sign.test.mjs scripts/install-verified.test.mjs scripts/check-template-review.test.mjs scripts/check-deploy-token-scope.test.mjs scripts/check-pnpm-audit.test.mjs scripts/check-cert-kid.test.mjs scripts/check-image-pins.test.mjs
           node scripts/check-security-surface.mjs
 
-      - name: Token to read the pull request's files and comment on it
-        id: comment-token
+      # The comment text is written here and posted by the `security-surface-comment` job, which runs no source code.
+      - name: Write the comment when an edge path changed
         if: github.event.client_payload.event == 'pull_request'
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        run: |
+          mkdir -p "$RUNNER_TEMP/surface"
+          node scripts/check-security-surface.mjs --changed "$RUNNER_TEMP/paths.txt" --comment "$RUNNER_TEMP/surface/comment.md"
+
+      - if: github.event.client_payload.event == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: security-surface-comment
+          path: ${{ runner.temp }}/surface
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          name: security-surface-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
+  # Posts the comment the security-surface job wrote. No source code runs here: the text is data from an artifact.
+  security-surface-comment:
+    name: Security surface comment
+    needs: security-surface
+    if: ${{ always() && github.event.client_payload.event == 'pull_request' && needs.security-surface.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        continue-on-error: true
+        with:
+          name: security-surface-comment
+          path: ${{ runner.temp }}/surface
+      - name: Token to comment on the pull request
+        id: comment-token
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          permissions: '{"pull_requests":"read","issues":"write"}'
+          permissions: '{"issues":"write"}'
       - name: Comment when an edge path changed
-        if: github.event.client_payload.event == 'pull_request'
         continue-on-error: true
+        shell: bash
         env:
           GH_TOKEN: ${{ steps.comment-token.outputs.token }}
           PR: ${{ github.event.client_payload.pr }}
         run: |
-          gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/paths.txt"
-          node scripts/check-security-surface.mjs --changed "$RUNNER_TEMP/paths.txt" --comment "$RUNNER_TEMP/comment.md"
-          [ -s "$RUNNER_TEMP/comment.md" ] || exit 0
+          c="$RUNNER_TEMP/surface/comment.md"
+          [ -s "$c" ] || exit 0
           old=$(gh api --paginate "repos/termenbox/termenbox-source/issues/$PR/comments" --jq '.[] | select(.body | startswith("<!-- security-surface-check -->")) | .id' | head -n 1)
           if [ -n "$old" ]; then
-            gh api -X PATCH "repos/termenbox/termenbox-source/issues/comments/$old" -F body=@"$RUNNER_TEMP/comment.md"
+            gh api -X PATCH "repos/termenbox/termenbox-source/issues/comments/$old" -F body=@"$c"
           else
-            gh api -X POST "repos/termenbox/termenbox-source/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md"
+            gh api -X POST "repos/termenbox/termenbox-source/issues/$PR/comments" -F body=@"$c"
           fi
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: security-surface-${{ strategy.job-index }}
@@ -1576,15 +1740,15 @@ jobs:
   edition-proofs:
     name: Free binary holds no EE code
     needs: [changes, rust-build]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false'
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1640,22 +1804,17 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: edition-proofs-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # Supply chain (plan step C.5): `cargo deny` for advisories and the
   # licence policy (deny.toml), and `pnpm audit` against the dated allowlist (.github/audit-allowlist.txt).
   # Runs for every pull request, whatever it touches, because a new advisory appears without any change here.
   supply-chain:
     name: Supply chain
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1663,9 +1822,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1696,21 +1855,16 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: supply-chain-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # The SBOMs are built apart from the audits: a job that runs a dependency audit does not upload an artifact
   # (sweep/check-security-jobs.mjs).
   sbom:
     name: SBOM
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1718,9 +1872,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1757,29 +1911,24 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: sbom-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # No commit of a pull request, and no test it adds,
   # names a private finding id or an unpublished advisory id. Runs for every pull request, whatever it touches.
   commit-ids:
     name: Commit ids
+    if: inputs.repeat-script == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1802,20 +1951,15 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: commit-ids-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # Pushes only: drops the older generations of every cache group (each rust-cache and setup-node save leaves the
   # previous entry behind), so the 10 GB budget holds the newest entry of each group instead of five of them.
   cache-prune:
+    # no-key-check: runs on a push event only (its if:), after the code is merged, with the job's own read-only GITHUB_TOKEN scoped to actions: write
     name: Prune old caches
     needs: [rust-lint, rust-build, rust-test, static, client, e2e]
     if: github.event.client_payload.event == 'push' && always()
@@ -1830,9 +1974,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1844,7 +1988,7 @@ jobs:
             .github/scripts/prune-caches.sh "v0-rust-$g-" 1
           done
           .github/scripts/prune-caches.sh server-bin-ci- 2
-          for g in static-x86_64 static-aarch64 tmux-x86_64 tmux-aarch64; do
+          for g in static-x86_64 static-aarch64; do
             .github/scripts/prune-caches.sh "apt-$g-" 1
           done
           .github/scripts/prune-caches.sh node-cache- 2
@@ -1852,21 +1996,16 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: cache-prune-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   # Pushes only: a merge that changed the inputs of an approved video starts one
   # Docs Media run for those cases, so the owner reviews the new render instead of finding the stale video later. A version
   # bump changes no input hash and starts nothing. An open review issue that already lists every stale case stops a second run.
   media-stale:
+    # no-key-check: runs on a push event only (its if:), after the code is merged; the issues token is read-only
     name: Re-render stale media
     needs: [changes, client]
     if: github.event.client_payload.event == 'push' && needs.changes.outputs.media == 'true' && needs.client.result == 'success'
@@ -1878,9 +2017,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -1892,7 +2031,7 @@ jobs:
 
       - name: Token to read the review issues
         id: issues-token
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -1922,27 +2061,21 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: media-stale-${{ strategy.job-index }}
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
 
   ci:
     name: CI result
-    if: ${{ always() }}
-    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, tmux, installer, container-installer]
+    if: ${{ always() && inputs.repeat-script == '' }}
+    needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
       - name: Fail unless every job succeeded or was rightly skipped
         env:
@@ -1957,12 +2090,12 @@ jobs:
               result = job["result"]
               if result == "success":
                   continue
-              smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer", "container-installer")
+              smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer")
               server, client, installer = out.get("server") != "false", out.get("client") != "false", out.get("installer") != "false"
               scoped = (
                   (name in ("rust-lint", "rust-test", "edition-proofs") and not server)
                   or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
-                  or (name in ("tmux", "installer", "container-installer", "e2e-static") and not server and not installer)
+                  or (name in ("tmux", "installer", "e2e-static") and not server and not installer)
               )
               allowed = result == "skipped" and ((out.get("code") == "false" and not (name == "client" and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
               if not allowed:
@@ -1975,27 +2108,29 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: ci-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          open-key: ${{ secrets.LOG_OPEN_KEY }}
           secrets: |-
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
+            ${{ secrets.LOG_OPEN_KEY }}
           needs: ${{ toJSON(needs) }}
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/post-status@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           sha: ${{ github.event.client_payload.sha }}
           context: ci
           state: ${{ job.status == 'success' && 'success' || 'failure' }}
-          description: ${{ steps.finish.outputs.summary || 'ci result' }}
+          description: "${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}"
 
       # The commit status `docs` (scripts/land.sh requires it): the docs checks of the client job. A change that leaves the
       # client job rightly skipped (plans and other docs the checks do not read) has nothing for them to check.
@@ -2012,7 +2147,7 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/post-status@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/post-status@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}

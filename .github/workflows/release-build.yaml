@@ -16,7 +16,7 @@ name: Release build
 # instead of defining a setup of its own.
 #   - The two cargo variables below equal ci.yaml's. Swatinem/rust-cache puts CARGO*/RUST*/CC* variables into its key,
 #     so a different value here is a different key and CI's cache is not found.
-#   - The cargo cache and the bundled tmux are restored from what CI saved (same keys as the static and tmux jobs of
+#   - The cargo cache is restored from what CI saved (the same keys as the static jobs of
 #     ci.yaml). A release run only reads: it never writes a cache entry, so releases cannot crowd out the 10 GB budget.
 #   - A miss is not an error. The build then simply runs cold, as it always did.
 # Caches are only visible from the default branch (and the ref itself), so they hit when CI's pushes to the default
@@ -36,7 +36,6 @@ on:
       aliases: { description: 'space separated rolling releases that may point at it', required: false, type: string, default: '' }
       deploy: { description: 'deploy the channel client after publishing, in the same approved job (stable and beta)', required: false, type: boolean, default: false }
       notes: { description: 'text put before the generated release notes', required: false, type: string, default: '' }
-      docker_tags: { description: 'space separated image tags the Image job pushes (docker-build.yaml)', required: true, type: string }
 
 permissions:
   contents: read
@@ -65,9 +64,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -148,49 +147,17 @@ jobs:
           if [ "$ARCH" = x86_64 ]; then test "$("$bin" edition)" = ee; fi
           cp "$bin" dist/termenbox-server-ee-$ARCH-linux
 
-      # The tmux build depends on the pinned sources only, not on the version: take the one the tmux job of ci.yaml saved
-      # (the same key), and build it here only when it is not there.
-      - name: Restore the bundled tmux built by CI
-        id: tmux
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmux-out
-          key: tmux-${{ matrix.arch }}-${{ hashFiles('.github/scripts/build-tmux.sh') }}
-
-      - name: Build the bundled tmux (pinned sources, static, terminfo compiled in)
-        if: steps.tmux.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get install -y bison
-          .github/scripts/build-tmux.sh tmux-out
-
-      - name: Gate - tmux is static and runs with an empty PATH and no terminfo on the host
-        run: |
-          .github/scripts/check-tmux.sh tmux-out/tmux
-          cp tmux-out/tmux dist/tmux-${{ matrix.arch }}-linux
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.arch }}
           path: |
             dist/termenbox-server-${{ matrix.arch }}-linux
             dist/termenbox-server-ee-${{ matrix.arch }}-linux
-            dist/tmux-${{ matrix.arch }}-linux
-          retention-days: 7
-
-      # The licence texts are the same for both architectures; one copy ships next to the binaries.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.arch == 'x86_64'
-        with:
-          name: release-tmux-notices
-          path: |
-            tmux-out/tmux-COPYING
-            tmux-out/tmux-libevent-LICENSE
-            tmux-out/tmux-ncurses-COPYING
           retention-days: 7
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: build-${{ strategy.job-index }}
@@ -198,97 +165,6 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}
-
-  # The image is built by a job of this workflow that calls docker-build.yaml beside `build`: GitHub does not start a
-  # workflow for a tag its own token created, and a second run would need its own approvals. The job after it reads the
-  # digests of the finished tag once; a dry run builds and pushes no image.
-  docker:
-    name: Image
-    if: inputs.publish
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    uses: ./.github/workflows/docker-build.yaml
-    secrets: inherit
-    with:
-      sha: ${{ inputs.sha }}
-      version: ${{ inputs.version }}
-      tags: ${{ inputs.docker_tags }}
-      channel: ${{ inputs.channel }}
-
-  # Records the digests the signed manifest will name, from the tag the job above pushed. It holds no secret but the
-  # registry login. The manifest job needs this one, so a failed image build leaves it skipped and nothing is published.
-  image:
-    name: Image digests
-    needs: [build, docker]
-    if: inputs.publish
-    environment: ${{ inputs.channel }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: read
-    outputs:
-      fail: ${{ steps.finish.outputs.summary }}
-    steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          sha: ${{ github.event.client_payload.sha }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ vars.GHCR_USER || 'termenbox' }}
-          password: ${{ secrets.GHCR_TOKEN }}
-      - name: Read the digests of this version's image
-        env:
-          VERSION: ${{ inputs.version }}
-          SHA: ${{ inputs.sha }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox:${VERSION}" image-digests.json --commit "$SHA" --run-id "$RUN_ID"
-          # the EE image exists only for a commit with the EE package (docker-build.yaml builds it then)
-          if [ -d packages/server-ee ]; then
-            python3 "$TB_RELEASE_TOOLS/image_digests.py" "ghcr.io/termenbox/termenbox-ee:${VERSION}" image-digests-ee.json --commit "$SHA" --run-id "$RUN_ID"
-          fi
-
-      # Each image reports the edition it is: the free image `free`, the EE image `ee`. A tag that swapped them would
-      # hand a free box the EE binary at its next container update.
-      - name: Gate - each image reports its edition
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          # a commit from before the edition split has no `edition` command and no EE image
-          [ -d packages/server-ee ] || exit 0
-          test "$(docker run --rm "ghcr.io/termenbox/termenbox:${VERSION}" termenbox-server edition)" = free
-          test "$(docker run --rm "ghcr.io/termenbox/termenbox-ee:${VERSION}" termenbox-server edition)" = ee
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-image
-          path: |
-            image-digests.json
-            image-digests-ee.json
-          retention-days: 7
-
-      - if: always()
-        id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-        with:
-          key: ${{ secrets.LOG_KEY }}
-          name: image-${{ strategy.job-index }}
-          status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
-          secrets: |-
-            ${{ secrets.GHCR_TOKEN }}
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
@@ -301,9 +177,7 @@ jobs:
   #   deploy    Cloudflare credentials: the client of the channel
   manifest:
     name: Manifest
-    needs: [build, image]
-    # The image job is skipped for a dry run; anything else that skipped or failed must stop here.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.image.result == 'success' || needs.image.result == 'skipped') }}
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -317,10 +191,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -334,20 +208,15 @@ jobs:
 
       - name: Write the manifest
         run: |
-          image=""; [ ! -f dist/image-digests.json ] || image="--image-digests dist/image-digests.json"
-          [ ! -f dist/image-digests-ee.json ] || image="$image --image-digests-ee dist/image-digests-ee.json"
-          python3 "$TB_RELEASE_TOOLS/make_manifest.py" "$VERSION" dist dist/manifest.json --channel "$CHANNEL" --tag "$TAG" $image
+          python3 "$TB_RELEASE_TOOLS/make_manifest.py" "$VERSION" dist dist/manifest.json --channel "$CHANNEL" --tag "$TAG" --no-tmux
 
-      - name: The manifest lists tmux for both architectures, with its notices
+      - name: The manifest lists no tmux (decision 0374)
         run: |
           cat dist/manifest.json
           python3 - <<'PY'
           import json
           m = json.load(open("dist/manifest.json"))
-          for arch in ("x86_64", "aarch64"):
-              assert m["tmux"][arch]["url"].endswith(f"/tmux-{arch}-linux"), arch
-              assert len(m["tmux"][arch]["sha256"]) == 64, arch
-          assert sorted(m["tmux_notices"]) == ["tmux-COPYING", "tmux-libevent-LICENSE", "tmux-ncurses-COPYING"]
+          assert not m.get("tmux") and not m.get("tmux_notices"), "the manifest still lists tmux"
           PY
 
       - name: Keep the key list that signs and verifies
@@ -365,7 +234,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: manifest-${{ strategy.job-index }}
@@ -396,8 +265,8 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -450,7 +319,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: sign-${{ strategy.job-index }}
@@ -478,9 +347,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -537,7 +406,7 @@ jobs:
           for s in install-verified.sh uninstall-verified.sh; do
             if [ -f "scripts/$s" ]; then cp "scripts/$s" dist/; extra="$extra $s"; fi
           done
-          (cd dist && sha256sum termenbox-server-*-linux tmux-*-linux tmux-COPYING tmux-libevent-LICENSE tmux-ncurses-COPYING LICENSE NOTICES $extra manifest.json manifest.json.sig > SHA256SUMS)
+          (cd dist && sha256sum termenbox-server-*-linux LICENSE NOTICES $extra manifest.json manifest.json.sig > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -557,7 +426,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: verify-${{ strategy.job-index }}
@@ -586,8 +455,8 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -632,7 +501,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: sign-sums-${{ strategy.job-index }}
@@ -674,10 +543,10 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
-      - uses: termenbox/termenbox-ci/.github/actions/release-tools@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/release-tools@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -705,7 +574,7 @@ jobs:
       # so the release has no --target and the notes name the commit.
       - name: Token for the public product repo
         id: publisher
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -727,7 +596,6 @@ jobs:
           body="Built from source commit ${SHA}. Mirror of https://dl.termenbox.dev/${CHANNEL}/${VERSION}/: SHA256SUMS lists every file, and the signed manifest.json is what installers trust, not this host."
           if [ -n "$NOTES" ]; then body="${NOTES}"$'\n\n'"${body}"; fi
           files=(dist/termenbox-server-x86_64-linux dist/termenbox-server-aarch64-linux
-            dist/tmux-x86_64-linux dist/tmux-aarch64-linux dist/tmux-COPYING dist/tmux-libevent-LICENSE dist/tmux-ncurses-COPYING
             dist/LICENSE dist/NOTICES dist/SHA256SUMS dist/manifest.json dist/manifest.json.sig)
           for f in install.sh install-verified.sh uninstall-verified.sh termenbox-server-ee-x86_64-linux termenbox-server-ee-aarch64-linux; do [ ! -f "dist/$f" ] || files+=("dist/$f"); done
           files+=(dist/SHA256SUMS.sig)
@@ -759,7 +627,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: publish-${{ strategy.job-index }}
@@ -791,9 +659,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -817,7 +685,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: build-client-${{ strategy.job-index }}
@@ -854,9 +722,9 @@ jobs:
       fail: ${{ steps.finish.outputs.summary }}
       staged: ${{ steps.staged.outputs.staged }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           sha: ${{ github.event.client_payload.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -880,7 +748,7 @@ jobs:
 
       - name: Token for the public product repo
         id: publisher
-        uses: termenbox/termenbox-ci/.github/actions/app-token@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -914,7 +782,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@289c474d9f09f833a6fe255e4d732c6c7cdb356a
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           key: ${{ secrets.LOG_KEY }}
           name: deploy-${{ strategy.job-index }}

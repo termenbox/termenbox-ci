@@ -107,9 +107,8 @@ test('an unreadable setting fails rather than passes', () => {
 });
 
 test('external checks', () => {
-  assert.deepEqual(evaluateExternal({ ghcrStatus: 200, r2Status: 200 }), []);
-  assert.deepEqual(evaluateExternal({ ghcrStatus: 401, r2Status: 404 }), ['ghcr-visibility', 'r2-visibility']);
-  assert.deepEqual(evaluateExternal({ ghcrStatus: 0, r2Status: 200 }), ['ghcr-visibility']);
+  assert.deepEqual(evaluateExternal({ r2Status: 200 }), []);
+  assert.deepEqual(evaluateExternal({ r2Status: 404 }), ['r2-visibility']);
 });
 
 test('run prints names only and only GETs', async () => {
@@ -122,7 +121,7 @@ test('run prints names only and only GETs', async () => {
     return getter(path.startsWith('repos/termenbox/termenbox-ci') ? ciF : privF)(path);
   };
   const probed = [];
-  const failing = await run({ ghcr: async () => 200, get, probe: async (u) => { probed.push(u); return 200; } });
+  const failing = await run({ get, probe: async (u) => { probed.push(u); return 200; } });
   assert.deepEqual(failing, ['ci:repo-secrets-match-list']);
   assert.ok(!failing.join().includes('SUPER_SECRET_NAME'));
   assert.deepEqual(probed, [R2_PROBE_URL]);
