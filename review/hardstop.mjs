@@ -14,8 +14,7 @@ const CLASSIFY = fileURLToPath(new URL('./classify.mjs', import.meta.url));
  * `'unlisted-author'`, `'hard-stop'` or null for the pull request `pr` whose change is `change`. Only code of a base
  * on `develop` is run: any other base is a stop by itself.
  */
-export function outOfScope({ pr, change, gitDir, work }) {
-  const tip = pr.base.sha;
+export function outOfScope({ pr, tip, change, gitDir, work }) {
   const dir = join(work, 'flow');
   const empty = join(dir, 'tree');
   mkdirSync(empty, { recursive: true });

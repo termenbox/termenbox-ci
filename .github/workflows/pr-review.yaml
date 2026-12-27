@@ -71,7 +71,8 @@ jobs:
           GH_TOKEN="$PULLS_TOKEN" gh api "repos/termenbox/termenbox-source/pulls/$PR" > "$RUNNER_TEMP/pr.json"
           # the daily cap counts the starts of this workflow
           GH_TOKEN="$RUNS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pr-review.yaml/runs?per_page=100" > "$RUNNER_TEMP/runs.json"
-          jq -r '"head=\(.head.sha)\nbase=\(.base.sha)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
+          # for a merged pull request the merge commit is fetched: the change is read against its first parent
+          jq -r '"head=\(.head.sha)\nbase=\(if .merged then .merge_commit_sha else .base.sha end)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
         with:

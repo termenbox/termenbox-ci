@@ -2,6 +2,7 @@
 // `node review/run.mjs referee`. Each writes one record to REVIEW_OUT, which the workflow encrypts. What is printed is
 // one line from a closed set of words: no path, no finding, no error text.
 
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,17 @@ export function startsOf(list, runId) {
   return list.workflow_runs.flatMap((r) => Array(Math.max(0, r.run_attempt - (String(r.id) === String(runId) ? 1 : 0))).fill(Date.parse(r.run_started_at)));
 }
 
-const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: pr?.base?.sha, head: pr?.head?.sha });
+/**
+ * The commit of the base branch the change is read against. For a merged pull request it is the one it landed on: the
+ * recorded base can be older than what the branch took in, which would count others' changes as its own.
+ */
+function baseTip(pr, gitDir) {
+  if (pr?.merged !== true) return pr?.base?.sha;
+  if (!/^[0-9a-f]{40}$/.test(pr.merge_commit_sha ?? '')) throw new Error('review: no merge commit');
+  return execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', `${pr.merge_commit_sha}^1`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+}
+
+const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: baseTip(pr, gitDir), head: pr?.head?.sha });
 
 /** Passes the size asks for, by the tiers the base records; a size it cannot tell takes two. */
 function passesFor(change) {
@@ -37,14 +48,15 @@ function passesFor(change) {
 export async function finderStage({ pr, gitDir, work, starts, now, client, key }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
   // a field that cannot be read refuses as the bad value does
-  if (pr.state !== 'open') return { refused: 'closed' };
+  // merged ones are reviewed by hand, to price a review
+  if (pr.state !== 'open' && !(pr.state === 'closed' && pr.merged === true)) return { refused: 'closed' };
   if (pr.draft !== false) return { refused: 'draft' };
   const change = open(pr, gitDir, work);
   if (!change.entries.length) return { refused: 'no-change' };
   const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };
   let scope;
   try {
-    scope = outOfScope({ pr, change, gitDir, work });
+    scope = outOfScope({ pr, tip: baseTip(pr, gitDir), change, gitDir, work });
   } catch {
     return { refused: 'hard-stop-unreadable' };
   }

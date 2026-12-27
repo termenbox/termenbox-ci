@@ -247,3 +247,35 @@ test('the job names no secret but the model key, the log key and the review app,
 test('reviews run one at a time, so starts side by side cannot pass the cap', () => {
   assert.match(workflow, /^concurrency:\n {2}group: pr-review\n {2}cancel-in-progress: false$/m);
 });
+
+test('a merged pull request is reviewed over its own changes only, though its base is older than what it took in', async () => {
+  const r = repo({ base: { 'a.js': '1\n' }, head: { 'own.js': 'mine\n' } });
+  const git = (...a) => execFileSync('git', ['-C', r.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  const commit = (path) => {
+    writeFileSync(join(r.dir, path), `${path}\n`);
+    git('add', '-A');
+    git('commit', '-qm', path);
+    return git('rev-parse', 'HEAD');
+  };
+  // develop moves, the branch takes it in, develop moves again, then the branch lands squashed
+  git('checkout', '-q', '-b', 'topic', r.head);
+  git('checkout', '-q', '-b', 'develop', r.base);
+  commit('taken.js');
+  git('checkout', '-q', 'topic');
+  git('merge', '-q', '--no-edit', 'develop');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'develop');
+  commit('later.js');
+  git('merge', '-q', '--squash', 'topic');
+  git('commit', '-qm', 'squash');
+  const pr = { state: 'closed', merged: true, merge_commit_sha: git('rev-parse', 'HEAD'), head: { sha: head, ref: 'topic', repo: { full_name: 'termenbox/termenbox-source' } } };
+  const log = [];
+  const env = job(r, { pr });
+  assert.equal(await main('finder', env, { say: (l) => log.push(l), makeClient: async () => client({ severity: 'nit', security: false, file: 'own.js', line: 1, failure: 'x' }, []) }), 0);
+  assert.equal(await main('referee', env, { say: (l) => log.push(l), makeClient: async () => client(null, []) }), 0);
+  assert.deepEqual(record(env, 'finder').changed, ['own.js']);
+  assert.match(workflow, /if \.merged then \.merge_commit_sha else \.base\.sha end/);
+  // closed without a merge is still refused
+  assert.equal(await main('finder', job(r, { pr: { ...pr, merged: false } }), uncalled(log)), 1);
+  assert.deepEqual(log, ['review: done', 'review: done', 'review: refused (closed)']);
+});
