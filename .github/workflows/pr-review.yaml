@@ -4,6 +4,7 @@ run-name: "PR Review · #${{ inputs.pr }}"
 # Started by hand with a pull request number of the source repo. A finder looks for faults and a referee checks them; both
 # only read the change, and no code of the change runs here. Each stage's record is encrypted before it is uploaded, the
 # finder's before the referee starts. The job holds the model key and read-only tokens: it posts no verdict and no status.
+# A change that needs the owner, or an author the source does not list, is refused by the flow code of its base branch.
 # The `pr-review` Environment holds the model key and deploys from main only.
 on:
   workflow_dispatch:

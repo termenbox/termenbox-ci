@@ -15,13 +15,32 @@ const KEY = 'sk-test-0123456789abcdef';
 const PLAN = 'notes/demo.md';
 const plan = (mark) => `<!-- plan\nbranch: feat/demo\n-->\n# Demo\n\n### 1.1 Add the guard — [${mark}]\nDo: MARKER-WORDING\n\n### 1.2 Try it on a phone — [ ]\nContext: Owner kind: person\n`;
 
+// a stand-in for the flow code of the source's base: the same exports, a list of its own
+const FLOW = {
+  '.github/process.json': JSON.stringify({ owner_login: 'owner', agent_app: 'agent[bot]', hard_stop: { stop: ['guarded/'] } }),
+  'scripts/check-security-surface.mjs': 'export const starts = (p, s) => p.startsWith(s);\n',
+  'scripts/flow.mjs': `import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { starts } from './check-security-surface.mjs';
+export const CONFIG = JSON.parse(readFileSync(new URL('../.github/process.json', import.meta.url)));
+export const baseContext = (ref, cwd) => ({ ref: execFileSync('git', ['rev-parse', ref], { cwd, encoding: 'utf8' }) });
+export const changesBetween = (from, to, cwd) => execFileSync('git', ['diff', '--name-only', from, to], { cwd, encoding: 'utf8' }).split('\\n').filter(Boolean);
+export const diffContext = (base) => base;
+export function classify(changes, ctx, cfg) {
+  if (process.env.ANTHROPIC_API_KEY) throw new Error('the key reached the flow code');
+  const edge = changes.filter((p) => cfg.stop.some((s) => starts(p, s)));
+  return edge.length ? { edge } : {};
+}
+`,
+};
+
 function repo(files) {
   const dir = mkdtempSync(join(root, 'repo-'));
   const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
   git('init', '-q');
   const commit = (changes) => {
     for (const [path, text] of Object.entries(changes)) {
-      if (text === null) rmSync(join(dir, path));
+      if (text === null) rmSync(join(dir, path), { force: true });
       else {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         writeFileSync(join(dir, path), text);
@@ -31,7 +50,7 @@ function repo(files) {
     git('commit', '-qm', 'c');
     return git('rev-parse', 'HEAD');
   };
-  const base = commit(files.base);
+  const base = commit({ ...FLOW, ...files.base });
   files.link?.(dir);
   return { dir, gitDir: join(dir, '.git'), base, head: commit(files.head) };
 }
@@ -112,10 +131,10 @@ function client(finding, seen) {
 
 function job(r, more = {}) {
   const dir = mkdtempSync(join(root, 'job-'));
-  const pr = { number: 7, base: { sha: r.base }, head: { sha: r.head, ref: 'feat/demo', repo: { full_name: 'termenbox/termenbox-source' } } };
+  const pr = { number: 7, user: { login: 'agent[bot]' }, base: { sha: r.base, ref: 'develop' }, head: { sha: r.head, ref: 'feat/demo', repo: { full_name: 'termenbox/termenbox-source' } }, ...more.pr };
   writeFileSync(join(dir, 'pr.json'), JSON.stringify(pr));
   writeFileSync(join(dir, 'runs.json'), JSON.stringify({ workflow_runs: [] }));
-  return { RUNNER_TEMP: dir, REVIEW_OUT: join(dir, 'out'), REVIEW_PR_FILE: join(dir, 'pr.json'), REVIEW_RUNS_FILE: join(dir, 'runs.json'), REVIEW_GIT_DIR: r.gitDir, ANTHROPIC_API_KEY: KEY, ...more };
+  return { RUNNER_TEMP: dir, REVIEW_OUT: join(dir, 'out'), REVIEW_PR_FILE: join(dir, 'pr.json'), REVIEW_RUNS_FILE: join(dir, 'runs.json'), REVIEW_GIT_DIR: r.gitDir, ANTHROPIC_API_KEY: KEY, ...more.env };
 }
 
 const PRIVATE = /PRIVATE|secret-name|MARKER|src\/|sk-test/;
@@ -166,6 +185,30 @@ test('a documents-only change, a spent cap and a missing key call no model', asy
   const capped = job(demo());
   writeFileSync(capped.REVIEW_RUNS_FILE, JSON.stringify({ workflow_runs: [{ id: 1, run_attempt: 20, run_started_at: '2026-01-01T00:00:00Z' }] }));
   assert.equal(await main('finder', capped, io), 1);
-  assert.equal(await main('finder', job(demo(), { ANTHROPIC_API_KEY: '' }), io), 1);
+  assert.equal(await main('finder', job(demo(), { env: { ANTHROPIC_API_KEY: '' } }), io), 1);
   assert.deepEqual(log, ['review: done', 'review: skipped', 'review: refused (capped)', 'review: refused (no-key)']);
+});
+
+test('a hard-stop change, an unlisted author or a list that cannot be read calls no model', async () => {
+  const log = [];
+  const io = { say: (l) => log.push(l), makeClient: async () => ({ messages: { stream: () => assert.fail('called') } }) };
+  const plain = { base: { 'a.js': '1\n' }, head: { 'a.js': '2\n' } };
+  const stopped = job(repo({ base: { 'guarded/a.js': '1\n' }, head: { 'guarded/a.js': '2\n' } }));
+  assert.equal(await main('finder', stopped, io), 0);
+  assert.equal(await main('referee', stopped, io), 0);
+  assert.equal(record(stopped, 'finder').skipped, 'hard-stop');
+
+  const r = repo(plain);
+  const pr = (more) => ({ pr: { base: { sha: r.base, ref: 'develop' }, ...more } });
+  assert.equal(await main('finder', job(r, pr({ user: { login: 'stranger' } })), io), 1);
+  assert.equal(await main('finder', job(r, pr({ user: undefined })), io), 1);
+  // a base other than develop is not code to run, whatever it holds
+  const stacked = job(r, pr({ base: { sha: r.base, ref: 'feat/other' } }));
+  assert.equal(await main('finder', stacked, io), 0);
+  assert.equal(record(stacked, 'finder').skipped, 'hard-stop');
+  for (const gone of ['scripts/flow.mjs', '.github/process.json']) {
+    const broken = job(repo({ base: { ...plain.base, [gone]: null }, head: plain.head }));
+    assert.equal(await main('finder', broken, io), 1);
+  }
+  assert.deepEqual(log, ['review: done', 'review: skipped', 'review: refused (unlisted-author)', 'review: refused (unlisted-author)', 'review: done', 'review: refused (hard-stop-unreadable)', 'review: refused (hard-stop-unreadable)']);
 });

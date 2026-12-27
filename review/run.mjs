@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { ask, createClient, startReview } from './anthropic.mjs';
 import { chooseIntent, covered, diffText, openChange } from './change.mjs';
+import { outOfScope } from './hardstop.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
 
 const SOURCE = 'termenbox/termenbox-source';
@@ -38,6 +39,14 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const change = open(pr, gitDir, work);
   if (!change.entries.length) return { refused: 'no-change' };
   const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };
+  let scope;
+  try {
+    scope = outOfScope({ pr, change, gitDir, work });
+  } catch {
+    return { refused: 'hard-stop-unreadable' };
+  }
+  if (scope === 'unlisted-author') return { refused: scope };
+  if (scope) return { ...record, skipped: scope };
   if (change.changed.every((p) => p.endsWith('.md'))) return { ...record, skipped: 'docs-only' };
   const cap = startReview(starts, now);
   if (cap.state !== 'start') return { refused: cap.state };
