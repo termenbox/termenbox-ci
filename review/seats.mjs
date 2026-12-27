@@ -2,7 +2,7 @@
 // module, so they come from the harness's own checkout; anything else a seat is told comes from the base tree. What a
 // tree or a diff says reaches a model as data only. No shell, no network, no token.
 
-import { randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, sep } from 'node:path';
 
@@ -81,6 +81,7 @@ export function createReader(trees) {
     let size = 0;
     let truncated = false;
     let full = false;
+    let binary = 0;
     const walk = (dir) => {
       // names as bytes: one that is not UTF-8 cannot be opened under its decoded form
       const entries = readdirSync(join(roots[side], dir), { withFileTypes: true, encoding: 'buffer' }).sort((a, b) => Buffer.compare(a.name, b.name));
@@ -100,9 +101,10 @@ export function createReader(trees) {
     };
     const scan = (rel) => {
       const path = join(roots[side], rel);
-      const all = lstatSync(path).size > MAX_FILE ? null : text(path);
-      // too large or not text: not searched, so not all of the tree is shown
-      if (all === null) { truncated = true; return; }
+      // too large to look at: not all of the tree is shown
+      if (lstatSync(path).size > MAX_FILE) { truncated = true; return; }
+      const all = text(path);
+      if (all === null) { binary += 1; return; }
       for (const [n, line] of all.split('\n').entries()) {
         if (!line.includes(needle)) continue;
         const match = `${flat(rel)}:${n + 1}: ${flat(line.slice(0, MAX_LINE))}`;
@@ -112,7 +114,7 @@ export function createReader(trees) {
       }
     };
     walk('');
-    return { ok: true, text: matches.join('\n'), truncated };
+    return { ok: true, text: matches.join('\n'), truncated, binary };
   }
 
   /** One tool call of the model, as the content of its result. A refusal names no path of the machine. */
@@ -124,7 +126,8 @@ export function createReader(trees) {
       r = no('unreadable');
     }
     if (!r.ok) return { content: `refused: ${r.why}`, is_error: true };
-    return { content: r.truncated ? `${r.text}\n[cut: not all of it is shown]` : r.text, is_error: false };
+    const notes = [r.binary ? `[${r.binary} binary file${r.binary > 1 ? 's' : ''} not searched]` : '', r.truncated ? '[cut: not all of it is shown]' : ''];
+    return { content: [r.text, ...notes].filter(Boolean).join('\n'), is_error: false };
   }
 
   return { run, received: () => ({ base: [...whole.base], head: [...whole.head] }) };
@@ -147,14 +150,20 @@ export function finderRequest({ reader, brief, changed, diff, intentText = '' })
   return { system: system('finder', reader, brief), messages: user({ changed, diff, intent: intentText }), tools: TOOLS, schema: FINDINGS_SCHEMA };
 }
 
+// what makes a finding the same one when it is raised again
+const SAME = ['severity', 'security', 'file', 'line', 'base', 'failure', 'missing', 'intent'];
+const digest = (f) => createHash('sha256').update(JSON.stringify(SAME.map((k) => f?.[k]))).digest('hex').slice(0, 24);
+// the first of an id stays: a stored finding, listed before a new one, may have been raised in severity since
+const once = (findings) => findings.filter((f, i) => findings.findIndex((g) => g.id === f.id) === i);
+
 /**
- * The finder passes' lists as one, under ids the harness gives, unique across heads and across retries of one head. A
+ * The finder passes' lists as one, under ids the harness gives, made of the head and the finding's content: the same
+ * finding raised again, also on a retry, has the same id and is listed once, and a different one never shares it. A
  * model's own id is dropped. Null when a pass gave no list, which the verdict core reads as malformed.
  */
 export function numberFindings(passes, head) {
   if (!Array.isArray(passes) || !passes.every(Array.isArray)) return null;
-  const attempt = randomBytes(6).toString('hex');
-  return passes.flat().map((f, n) => ({ ...f, id: `${head}-${attempt}-${n}` }));
+  return once(passes.flat().map((f) => ({ ...f, id: `${head}-${digest(f)}` })));
 }
 
 // nothing about who raised a finding, or what was answered before
@@ -162,7 +171,7 @@ const SHOWN = ['id', 'severity', 'security', 'file', 'line', 'base', 'failure', 
 
 /** What the referee is asked: the open and the new findings without their authors, and the acceptance items. */
 export function refereeRequest({ reader, brief, changed, diff, intentText = '', findings, asked = [] }) {
-  const shown = findings.map((f) => Object.fromEntries(SHOWN.filter((k) => f[k] !== undefined).map((k) => [k, f[k]])));
+  const shown = once(findings).map((f) => Object.fromEntries(SHOWN.filter((k) => f[k] !== undefined).map((k) => [k, f[k]])));
   return { system: system('referee', reader, brief), messages: user({ changed, diff, intent: intentText, findings: shown, asked }), tools: TOOLS, schema: ANSWERS_SCHEMA };
 }
 

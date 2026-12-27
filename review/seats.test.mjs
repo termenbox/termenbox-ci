@@ -95,7 +95,7 @@ test('only a whole read counts as received', (t) => {
 test('the harness gives the ids and the referee sees no author', (t) => {
   const { trees } = fixture(t);
   const f = { id: 'mine', severity: 'important', security: false, file: 'src/a.js', line: 1, failure: 'x' };
-  const all = numberFindings([[f], [f]], 'h1');
+  const all = numberFindings([[f], [{ ...f, line: 2 }]], 'h1');
   assert.equal(new Set(all.map((x) => x.id)).size, 2);
   assert.ok(all.every((x) => x.id.startsWith('h1-')));
   assert.equal(numberFindings([[f], null], 'h1'), null);
@@ -143,14 +143,26 @@ test('a name that is not UTF-8 is skipped and the search says it is cut', (t) =>
   assert.match(found.content, CUT);
 });
 
-test('a file that is not text or too large is not silently left out of a search', (t) => {
-  for (const body of ['needle\0', 'needle\n'.padEnd(1_000_001, 'x')]) {
-    const { trees } = fixture(t);
-    rmSync(join(trees.head, 'blob'));
-    assert.doesNotMatch(searched(trees).content, CUT);
-    writeFileSync(join(trees.head, 'other'), body);
-    assert.match(searched(trees).content, CUT);
-  }
+test('a file too large to search is not silently left out', (t) => {
+  const { trees } = fixture(t);
+  writeFileSync(join(trees.head, 'other'), 'needle\n'.padEnd(1_000_001, 'x'));
+  assert.match(searched(trees).content, CUT);
+});
+
+test('binary files are reported apart from a cut, also beside no match', (t) => {
+  const { trees } = fixture(t);
+  const note = '[1 binary file not searched]';
+  assert.equal(searched(trees, 'absent words').content, note);
+  assert.equal(searched(trees).content, `src/a.js:3: needle inside\n${note}`);
+  writeFileSync(join(trees.head, 'blob2'), '\0');
+  assert.match(searched(trees).content, /\[2 binary files not searched\]$/);
+  const reader = createReader(trees);
+  reader.run('search', { side: 'head', text: 'needle' });
+  assert.equal(asked(reader, 'blob').content, 'refused: not-text');
+  assert.deepEqual(reader.received().head, []);
+  rmSync(join(trees.head, 'blob'));
+  rmSync(join(trees.head, 'blob2'));
+  assert.equal(searched(trees, 'absent words').content, '');
 });
 
 test('a file that is too large is refused', (t) => {
@@ -192,4 +204,25 @@ test('a key in another letter case or split by punctuation is removed', () => {
   for (const leak of [hex, KEY.toUpperCase(), KEY.split('').join('.'), KEY.split('').join('\u200b'), KEY.match(/.{1,4}/g).join('", "')]) {
     assert.deepEqual(scrub([leak], KEY), { value: ['[removed]'], leaked: true }, leak);
   }
+});
+
+test('the same finding again, in one attempt or on a retry, is stored once', () => {
+  const read = () => 'a\nb';
+  const f = { severity: 'important', security: false, file: 'x.js', line: 1, failure: 'throws' };
+  const once = numberFindings([[f, { ...f, id: 'mine' }], [f]], 'h1');
+  assert.equal(once.length, 1);
+  const first = judge({ open: [], findings: once, answers: [], head: 'h1', read }).open;
+  const retry = judge({ open: first, findings: numberFindings([[f]], 'h1'), answers: [], head: 'h1', read }).open;
+  assert.deepEqual(retry.map((x) => x.id), [once[0].id]);
+  for (const other of [{ severity: 'nit' }, { security: true }, { line: 2 }, { base: true }, { failure: 'else' }, { missing: 'm' }, { intent: 'i' }]) {
+    assert.notEqual(numberFindings([[{ ...f, ...other }]], 'h1')[0].id, once[0].id, JSON.stringify(other));
+  }
+  assert.notEqual(numberFindings([[f]], 'h2')[0].id, once[0].id);
+});
+
+test('the referee is asked once about a finding that is stored and raised again', (t) => {
+  const { trees } = fixture(t);
+  const all = numberFindings([[{ severity: 'important', security: false, file: 'src/a.js', line: 1, failure: 'x' }]], 'h1');
+  const req = refereeRequest({ reader: createReader(trees), ...change, findings: [{ ...all[0], security: true }, ...all] });
+  assert.deepEqual(JSON.parse(req.messages[0].content).findings.map((f) => f.security), [true]);
 });
