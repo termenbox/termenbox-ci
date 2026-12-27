@@ -1,0 +1,8 @@
+{
+  "name": "termenbox-ci-review",
+  "private": true,
+  "description": "The model SDK of the pull request review job, pinned by the lockfile",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0"
+  }
+}

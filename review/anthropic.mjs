@@ -25,24 +25,47 @@ export function startReview(starts, now, cap = DAILY_CAP) {
   return recent.length >= cap ? { state: 'capped', starts: recent } : { state: 'start', starts: [...recent, now] };
 }
 
-/** One structured call: `{ ok: true, value, usage }` or `{ ok: false, why }`. */
-export async function ask({ client, provider, dataClass, system, messages, schema, effort = 'medium', maxTokens = 32000, timeoutMs = 240_000 }) {
+const sum = (total, usage) => {
+  for (const [k, v] of Object.entries(usage ?? {})) if (typeof v === 'number') total[k] = (total[k] ?? 0) + v;
+  return total;
+};
+
+/**
+ * One structured answer: `{ ok: true, value, usage }` or `{ ok: false, why }`. With `tools` and `run` the model's tool
+ * calls are run and answered until it stops calling, for at most `maxTurns` requests. `timeoutMs` bounds each request and
+ * `deadlineMs` all of them together. The history is only appended to, so earlier thinking blocks stay valid.
+ */
+export async function ask({ client, provider, dataClass, system, messages, schema, tools, run, effort = 'medium', maxTokens = 32000, timeoutMs = 240_000, deadlineMs = 600_000, maxTurns = 40 }) {
   if (!allowed(provider, dataClass)) return { ok: false, why: 'policy' };
+  const history = [...messages];
+  const end = Date.now() + deadlineMs;
+  const usage = {};
   let msg;
-  try {
-    msg = await client.messages.stream({
-      model: MODEL,
-      max_tokens: maxTokens,
-      cache_control: { type: 'ephemeral' },
-      output_config: { effort, format: { type: 'json_schema', schema } },
-      system,
-      messages,
-    }, { signal: AbortSignal.timeout(timeoutMs) }).finalMessage(); // bounds the whole stream, retries included
-  } catch (e) {
-    // the error text may quote the request, so only the status leaves this function
-    return { ok: false, why: e?.status === 429 ? 'rate-limit' : e?.status ? `http-${e.status}` : 'unavailable' };
+  for (let turn = 0; turn < maxTurns; turn += 1) {
+    const left = end - Date.now();
+    if (left <= 0) return { ok: false, why: 'unavailable', usage };
+    try {
+      msg = await client.messages.stream({
+        model: MODEL,
+        max_tokens: maxTokens,
+        cache_control: { type: 'ephemeral' },
+        output_config: { effort, format: { type: 'json_schema', schema } },
+        system,
+        messages: [...history],
+        ...(tools && run ? { tools } : {}),
+      }, { signal: AbortSignal.timeout(Math.min(timeoutMs, left)) }).finalMessage(); // bounds the whole stream, retries included
+    } catch (e) {
+      // the error text may quote the request, so only the status leaves this function
+      return { ok: false, why: e?.status === 429 ? 'rate-limit' : e?.status ? `http-${e.status}` : 'unavailable', usage };
+    }
+    sum(usage, msg?.usage);
+    if (msg?.stop_reason !== 'tool_use' || !run) break;
+    const results = msg.content.filter((b) => b.type === 'tool_use').map((b) => {
+      const r = run(b.name, b.input);
+      return { type: 'tool_result', tool_use_id: b.id, content: r.content || '[nothing found]', is_error: r.is_error };
+    });
+    history.push({ role: 'assistant', content: msg.content }, { role: 'user', content: results });
   }
-  const usage = msg?.usage;
   if (msg?.stop_reason !== 'end_turn') return { ok: false, why: `stop-${msg?.stop_reason ?? 'none'}`, usage };
   try {
     return { ok: true, value: JSON.parse(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('')), usage };

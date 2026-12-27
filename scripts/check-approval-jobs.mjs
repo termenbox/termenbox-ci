@@ -9,7 +9,8 @@ export const EXEMPT = new Set(["check-deploy-token-scope.yaml", "secret-check.ya
 const PLAIN = /^(site|cloud|docs|smoke|nightly|security|canary|drill)$/;
 // Environments exempt in one workflow only. muscardin and muscardin-signing are not release channels: the first has no
 // reviewer, the second has its own, and a run of muscardin.yaml starts only one of its two jobs, so one review at most.
-const OWN = { "muscardin.yaml": new Set(["muscardin", "muscardin-signing"]) };
+// pr-review releases nothing: it holds the model key of the pull request review, whose runs have their own daily cap.
+const OWN = { "muscardin.yaml": new Set(["muscardin", "muscardin-signing"]), "pr-review.yaml": new Set(["pr-review"]) };
 
 export function parseJobs(text) {
   const lines = text.split("\n");
