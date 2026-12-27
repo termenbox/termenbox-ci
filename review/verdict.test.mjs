@@ -183,3 +183,18 @@ test('the same words about removed code are a different finding', () => {
   const open = run([], [f()], []).open;
   assert.equal(run(open, [f({ base: true })], []).open.length, 2);
 });
+
+test('a gate that holds never passes', () => {
+  const gates = { g: 'hold' };
+  const of = (open, more = {}) => verdict({ open, wanted: ['g'], gates, models: true, seats, changed: ['x.js'], asked: [], malformed: false, ...more });
+  assert.deepEqual(of([]), { verdict: 'hold', why: 'gate' });
+  assert.deepEqual(of([], { models: false }), { verdict: 'hold', why: 'gate' });
+  assert.deepEqual(of(run([], [f({ security: true })], []).open), { verdict: 'hold', why: 'security' });
+  assert.deepEqual(of([], { gates: { g: 'hold', h: 'fail' } }), { verdict: 'block', why: 'gate' });
+  assert.equal(of([], { unreadable: true }).verdict, 'no-verdict');
+  assert.equal(of([], { gates: { g: 'hold', h: 'unreadable' } }).why, 'gate-missing');
+  assert.equal(of([], { wanted: ['g', 'h'] }).why, 'gate-missing');
+  assert.equal(of(run([], [f()], [{ id: 'f1', mark: 'confirmed', cite }]).open).verdict, 'block');
+  const out = effects({ verdict: 'hold' }, { open: [], gates, advisory: false });
+  assert.deepEqual(out, { records: [{ verdict: 'HOLD', findings: [{ severity: 'important', security: false, gate: 'g' }] }], securityCard: false, ledger: 'HOLD' });
+});

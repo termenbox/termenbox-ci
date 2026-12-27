@@ -167,7 +167,7 @@ function seatGap(seats, changed, passes) {
 /**
  * The verdict of one head, by the first rule that applies. `models: false` is a head no model reviews: its open findings
  * and gates still count, and `skipped` says why when the profile has no gate either. `gates` is
- * `{ name: 'pass' | 'fail' | ... }`, `wanted` the gate names the profile expects. `asked` names the acceptance items
+ * `{ name: 'pass' | 'fail' | 'hold' | ... }`, `wanted` the gate names the profile expects. `asked` names the acceptance items
  * given to the referee (empty when there is no recorded intent); one it did not answer holds the head.
  */
 export function verdict({ open, unreadable, gates = {}, wanted, models, skipped, seats, changed, passes = 1, items = [], asked, malformed }) {
@@ -175,7 +175,7 @@ export function verdict({ open, unreadable, gates = {}, wanted, models, skipped,
   if (readable && open.some((f) => f.security)) return { verdict: 'hold', why: 'security' };
   if (Object.values(gates).includes('fail')) return { verdict: 'block', why: 'gate' };
   if (!readable || unreadable) return { verdict: 'no-verdict', why: 'open-findings-unreadable' };
-  if (!Array.isArray(wanted) || wanted.some((g) => gates[g] !== 'pass') || Object.values(gates).some((v) => v !== 'pass')) return { verdict: 'no-verdict', why: 'gate-missing' };
+  if (!Array.isArray(wanted) || wanted.some((g) => !['pass', 'hold'].includes(gates[g])) || Object.values(gates).some((v) => !['pass', 'hold'].includes(v))) return { verdict: 'no-verdict', why: 'gate-missing' };
   if (malformed || (models !== false && malformed !== false)) return { verdict: 'no-verdict', why: 'answer-malformed' };
   if (models === false) {
     if (!wanted.length && !['docs-only', 'hard-stop'].includes(skipped)) return { verdict: 'no-verdict', why: 'nothing-checked' };
@@ -186,6 +186,7 @@ export function verdict({ open, unreadable, gates = {}, wanted, models, skipped,
   }
   if (!Array.isArray(items) || (models !== false && !Array.isArray(asked))) return { verdict: 'no-verdict', why: 'items-unreadable' };
   if (open.some((f) => f.mark === 'confirmed' && f.valid) || items.some((i) => i.state === 'unmet')) return { verdict: 'block', why: 'finding' };
+  if (Object.values(gates).includes('hold')) return { verdict: 'hold', why: 'gate' };
   const unproven = (i) => !(i.state === 'met' && str(i.evidence));
   const unanswered = (asked ?? []).some((name) => !items.some((i) => i.item === name));
   if (open.length || items.some(unproven) || unanswered) return { verdict: 'hold', why: 'unsure' };
@@ -202,7 +203,7 @@ export function effects({ verdict: v }, { open, nits = [], items = [], gates = {
   const findings = [
     ...(Array.isArray(open) ? open : []).map((f) => ({ severity: 'important', security: f.security, id: f.id })),
     ...items.filter((i) => i.state === 'unmet').map((i) => ({ severity: 'important', security: false, item: i.item })),
-    ...Object.entries(gates).filter(([, r]) => r === 'fail').map(([gate]) => ({ severity: 'important', security: false, gate })),
+    ...Object.entries(gates).filter(([, r]) => r === 'fail' || r === 'hold').map(([gate]) => ({ severity: 'important', security: false, gate })),
     ...nits.map((f) => ({ severity: 'nit', security: false, id: f.id })),
   ];
   const word = { pass: nits.length ? 'NOTES' : 'PASS', block: 'BLOCK', hold: 'HOLD' }[v];
