@@ -1,0 +1,116 @@
+name: PR Ready
+run-name: PR Ready
+
+# Keeps one state for each open, ready pull request of the source repo as the `flow` commit status on its head. It runs
+# when a pull request is marked ready, again when a status run finishes, and on a timer for what was missed; every run
+# reads all of them, so which event started it does not matter. No code of a pull request runs here and nothing is
+# merged. Every run has the same jobs and steps and prints nothing but exit codes.
+on:
+  repository_dispatch:
+    types: [source-ready]
+  # only runs on main, which no pull request or comment can start, carry a source head
+  workflow_run:
+    workflows: [CI, go-getter checks]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# one at a time; a pending run that a newer one replaces loses nothing
+concurrency:
+  group: pr-ready
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: quiet {0}
+
+# only the record job writes the ledger, from its own child processes
+env:
+  LEDGER_OFF: '1'
+
+# Neither job waits for the other or passes it a value: the heartbeat is written when a head fails, and a step's
+# environment is printed in the public log.
+jobs:
+  classify:
+    name: Classify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read pull requests and post the state
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"write"}'
+
+      - name: State of every ready pull request
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node flow/run.mjs
+
+  record:
+    name: Record
+    runs-on: ubuntu-24.04
+    # holds the recorder key; deploys from main only, so a workflow on another branch cannot read it
+    environment: ledger-record
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: flow
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read the ledger script and count the ready pull requests
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read"}'
+
+      - name: Token to write the ledger
+        id: ledger
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.RECORDER_APP_ID }}
+          app-key: ${{ secrets.RECORDER_APP_KEY }}
+          repository: termenbox/termenbox-ledger
+          permissions: '{"contents":"write"}'
+
+      - name: Daily heartbeat
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          LEDGER_TOKEN: ${{ steps.ledger.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node flow/record.mjs

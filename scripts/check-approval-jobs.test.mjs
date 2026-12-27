@@ -49,3 +49,10 @@ test("the pr-review Environment needs no approval in pr-review.yaml only", () =>
   assert.equal(approvalProblems(job, "other.yaml").length, 1);
   assert.equal(approvalProblems(head + "  review:\n    environment: beta\n", "pr-review.yaml").length, 1);
 });
+
+test("the ledger-record Environment needs no approval in pr-ready.yaml only", () => {
+  const job = head + "  record:\n    environment: ledger-record\n";
+  assert.deepEqual(approvalProblems(job, "pr-ready.yaml"), []);
+  assert.equal(approvalProblems(job, "other.yaml").length, 1);
+  assert.equal(approvalProblems(head + "  record:\n    environment: beta\n", "pr-ready.yaml").length, 1);
+});

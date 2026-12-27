@@ -32,7 +32,7 @@ const rows = [
   ["push to master", "push", { repository: repo, ref: "refs/heads/master", after: A, before: B, commits: files("README.md") }, ["deploy-site"]],
   ["pull request to develop", "pull_request", prOn("develop"), PUSHED],
   ["pull request to master", "pull_request", prOn("master"), PUSHED],
-  ["a pull request marked ready runs the full set", "pull_request", prOn("develop", "ready_for_review"), PUSHED],
+  ["a pull request marked ready runs the full set", "pull_request", prOn("develop", "ready_for_review"), [...PUSHED, "pr-ready"]],
   ["tag v*", "push", { repository: repo, ref: "refs/tags/v1.2.3", after: A, before: Z }, ["release-stable", "release-beta", "docs-media"]],
   ["comment on a docs-media issue", "issue_comment", { repository: repo, action: "created", issue: review("docs-media"), comment: { id: 1, body: "/approve" } }, ["docs-media-review", "template-review"]],
   ["edit of a docs-media issue", "issues", { repository: repo, action: "edited", issue: review("docs-media"), changes: { body: { from: "x" } }, sender: { login: "o" } }, ["docs-media-review", "template-review"]],
