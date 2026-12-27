@@ -27,13 +27,14 @@ test('a condition, a runner file, another shell and an artifact are named', () =
     ['node flow/run.mjs', 'echo a=1 >> "$GITHUB_ENV"'],
     ['node flow/run.mjs', 'echo a >> "$GITHUB_STEP_SUMMARY"'],
     ['      - run:', '      - shell: bash\n        run:'],
+    ['node flow/run.mjs', 'node flow/run.mjs ${{ needs.a.outputs.open_prs }}'],
+    ['node flow/run.mjs', 'node flow/run.mjs ${{ steps.s.outputs.count }}'],
     ['shell: quiet {0}', 'shell: bash'],
     ['      - run: node flow/run.mjs', '      - uses: actions/upload-artifact@abc'],
   ]) assert.equal(workflowProblems(OK.replace(from, to)).length, 1, to);
 });
 
-test('only the output helper writes a runner file', () => {
-  assert.deepEqual(sourceProblems('output.mjs', 'process.env.GITHUB_OUTPUT'), []);
-  assert.equal(sourceProblems('run.mjs', 'process.env.GITHUB_OUTPUT').length, 1);
-  assert.equal(sourceProblems('output.mjs', 'process.env.GITHUB_ENV').length, 1);
+test('a masked token may pass between steps, and no script writes a runner file', () => {
+  assert.deepEqual(workflowProblems(OK.replace('node flow/run.mjs', 'x ${{ steps.s.outputs.token }}')), []);
+  for (const name of ['GITHUB_OUTPUT', 'GITHUB_ENV']) assert.equal(sourceProblems(`process.env.${name}`).length, 1);
 });

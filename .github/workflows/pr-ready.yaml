@@ -32,6 +32,8 @@ defaults:
 env:
   LEDGER_OFF: '1'
 
+# Neither job waits for the other or passes it a value: the heartbeat is written when a head fails, and a step's
+# environment is printed in the public log.
 jobs:
   classify:
     name: Classify
@@ -40,8 +42,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    outputs:
-      open_prs: ${{ steps.states.outputs.open_prs }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
@@ -65,7 +65,6 @@ jobs:
           permissions: '{"contents":"read","pull_requests":"read","statuses":"write"}'
 
       - name: State of every ready pull request
-        id: states
         env:
           SOURCE_TOKEN: ${{ steps.source.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -73,7 +72,6 @@ jobs:
 
   record:
     name: Record
-    needs: classify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -91,13 +89,13 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Token to read the ledger script of the base branch
+      - name: Token to read the ledger script and count the ready pull requests
         id: source
         uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          permissions: '{"contents":"read"}'
+          permissions: '{"contents":"read","pull_requests":"read"}'
 
       - name: Token to write the ledger
         id: ledger
@@ -113,5 +111,4 @@ jobs:
           SOURCE_TOKEN: ${{ steps.source.outputs.token }}
           LEDGER_TOKEN: ${{ steps.ledger.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
-          OPEN_PRS: ${{ needs.classify.outputs.open_prs }}
         run: node flow/record.mjs

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { heartbeat } from './record.mjs';
+import { counts, heartbeat } from './record.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'flow-record-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -16,7 +16,7 @@ const [cmd, ...args] = process.argv.slice(2);
 const remote = process.env.LEDGER_REPO_URL;
 const spool = process.env.XDG_STATE_HOME + '/spool';
 if (process.env.LEDGER_OFF === '1') process.exit(0);
-if (cmd === 'record') appendFileSync(spool, JSON.stringify([process.env.LEDGER_BOX, ...args]) + '\\n');
+if (cmd === 'record' && !process.env.STUB_DROP) appendFileSync(spool, JSON.stringify([process.env.LEDGER_BOX, ...args]) + '\\n');
 if (cmd === 'flush') { if (process.env.STUB_FAIL || !existsSync(process.env.XDG_STATE_HOME + '/termenbox-ledger')) process.exit(1); if (existsSync(spool)) { appendFileSync(remote, readFileSync(spool)); (await import('node:fs')).unlinkSync(spool); } }
 if (cmd === 'count') console.log(existsSync(remote) ? readFileSync(remote, 'utf8').split('\\n').filter(Boolean).length : 0);
 `;
@@ -45,4 +45,14 @@ test('one heartbeat a day, from box ci, although the job runs with the ledger of
 
 test('a ledger that cannot be reached fails the job', () => {
   assert.throws(() => beat(source(), join(root, 'none'), { STUB_FAIL: '1' }));
+});
+
+test('a record the ledger dropped without a word fails the job', () => {
+  const ledger = join(mkdtempSync(join(root, 'l-')), 'events');
+  assert.throws(() => beat(source(), ledger, { STUB_DROP: '1' }), /not in the ledger/);
+});
+
+test('the job counts the ready pull requests and the passes itself', async () => {
+  const api = { pulls: async () => [{ draft: false }, { draft: true }, { draft: false }], passes: async (since) => (since === '2026-05-03T10:00:00Z' ? 9 : 0) };
+  assert.deepEqual(await counts(api, new Date('2026-05-04T10:00:00Z')), { openPrs: 2, ticks: 9 });
 });

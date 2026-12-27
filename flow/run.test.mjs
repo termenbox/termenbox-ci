@@ -14,7 +14,7 @@ const RUNS = 'https://github.com/termenbox/termenbox-ci/actions/runs/';
 
 // a stand-in for the flow code of the source's base: the same exports, simpler rules
 const FLOW = {
-  '.github/process.json': JSON.stringify({ owner_login: 'owner', agent_app: 'agent[bot]', status_app: APP, hard_stop: { stop: 'guarded/' } }),
+  '.github/process.json': JSON.stringify({ owner_login: 'owner', agent_app: 'agent[bot]', status_app: APP, hard_stop: { stop: 'guarded/' }, auto_land: { skip_trailer: 'Shipped-with: ship-fixes', skip_trailer_until: '2027-01-13' } }),
   'scripts/check-security-surface.mjs': 'export const x = 1;\n',
   'scripts/flow.mjs': `import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -38,13 +38,13 @@ export function flowState(s) {
 };
 
 const git = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
-function commit(dir, files) {
+function commit(dir, files, message = 'c') {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
   }
   git(dir, 'add', '-A');
-  git(dir, 'commit', '-qm', 'c');
+  git(dir, 'commit', '-qm', message);
   return git(dir, 'rev-parse', 'HEAD');
 }
 /** A source with `develop` and one branch per entry of `heads`, published as refs/pull/<n>/head. */
@@ -55,7 +55,8 @@ function source(heads) {
   const shas = {};
   for (const [n, files] of Object.entries(heads)) {
     git(dir, 'checkout', '-q', '-b', `pr${n}`, base);
-    shas[n] = commit(dir, files);
+    const { MESSAGE, ...tree } = files;
+    shas[n] = commit(dir, tree, MESSAGE);
     git(dir, 'update-ref', `refs/pull/${n}/head`, shas[n]);
   }
   git(dir, 'checkout', '-q', 'develop');
@@ -76,7 +77,7 @@ function fake(prs, statuses = {}) {
     post: async (sha, body) => { posted.push({ sha, ...body }); (statuses[sha] ??= []).unshift({ context: body.context, description: body.description, state: body.state, creator: { login: APP } }); },
   };
 }
-const run = (s, api) => reconcile({ api, remote: s.dir, work: mkdtempSync(join(root, 'w-')) });
+const run = (s, api, now = new Date('2026-12-28T00:00:00Z')) => reconcile({ api, now, remote: s.dir, work: mkdtempSync(join(root, 'w-')) });
 
 test('a draft gets no status; a ready head with no CI is needs:ci; the same inputs post once', async () => {
   const s = source({ 1: { 'a.js': '1\n' }, 2: { 'b.js': '1\n' } });
@@ -136,4 +137,43 @@ test('a description is closed words that start with the state', () => {
   assert.equal(describe({ state: 'stop', reason: 'deps,edge' }), 'stop:deps,edge');
   assert.equal(describe({ state: 'needs:ci', reason: 'src/secret name' }), 'stop:unreadable');
   assert.equal(describe({ state: 'anything' }), 'stop:unreadable');
+});
+
+test('a pull request that ships fixes stays outside the flow until the date', async () => {
+  const s = source({ 1: { 'a.js': '1\n', MESSAGE: 'fix: x\n\nShipped-with: ship-fixes' }, 2: { 'a.js': '2\n', MESSAGE: 'fix: y\n\nnot Shipped-with: ship-fixes here' } });
+  const api = fake([pr(s, 1), pr(s, 2)]);
+  await run(s, api, new Date('2027-01-12T23:59:00Z'));
+  assert.deepEqual(api.posted.map((p) => p.sha), [s.shas[2]]);
+  await run(s, api, new Date('2027-01-13T00:00:00Z'));
+  assert.deepEqual(api.posted.map((p) => p.sha), [s.shas[2], s.shas[1]]);
+});
+
+test('two pull requests on one head get one status, the most blocking, and no second one', async () => {
+  const s = source({ 1: { 'a.js': '1\n' } });
+  git(s.dir, 'update-ref', 'refs/pull/2/head', s.shas[1]);
+  const api = fake([pr(s, 1), pr(s, 1, { number: 2, base: { ref: 'master' } })]);
+  assert.deepEqual(await run(s, api), { open: 2, posted: 1, failed: 0 });
+  assert.equal(api.posted[0].description, 'stop:release');
+  assert.deepEqual(await run(s, api), { open: 2, posted: 0, failed: 0 });
+});
+
+test('a docs job pull request of the ci app enters the flow; its other ones do not', async () => {
+  const s = source({ 1: { 'a.md': '1\n' }, 2: { 'a.md': '2\n' }, 3: { 'a.md': '3\n' } });
+  const app = { login: 'termenbox-ci-publisher[bot]' };
+  const head = (n, ref) => ({ user: app, head: { sha: s.shas[n], ref, repo: { full_name: 'termenbox/termenbox-source' } } });
+  const api = fake([pr(s, 1, head(1, 'docs/scorecard-2026-12-28')), pr(s, 2, head(2, 'docs/media-123')), pr(s, 3, head(3, 'docs/other'))]);
+  await run(s, api);
+  assert.deepEqual(api.posted.map((p) => p.description), ['needs:ci ci,go-getter,docs', 'needs:ci ci,go-getter,docs', 'stop:foreign-author']);
+});
+
+test('a failed API read posts nothing over the last state; a run that is gone vouches for nothing', async () => {
+  const s = source({ 1: { 'a.js': '1\n' } });
+  const statuses = { [s.shas[1]]: ['ci', 'go-getter', 'docs'].map((c) => green(c)) };
+  const api = fake([pr(s, 1)], statuses);
+  await run(s, api);
+  const fail = (status) => async () => { throw Object.assign(new Error('api'), { status }); };
+  assert.deepEqual(await run(s, { ...api, conclusion: fail(502) }), { open: 1, posted: 0, failed: 1 });
+  assert.deepEqual(await run(s, { ...api, pull: fail(500) }), { open: 1, posted: 0, failed: 1 });
+  assert.deepEqual(await run(s, { ...api, conclusion: fail(404) }), { open: 1, posted: 1, failed: 0 });
+  assert.equal(api.posted.at(-1).description, 'needs:ci ci,go-getter,docs');
 });

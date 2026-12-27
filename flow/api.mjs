@@ -5,7 +5,7 @@ const CI = `${API}/repos/termenbox/termenbox-ci`;
 
 export async function call(token, url, body) {
   const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`api: ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`api: ${res.status}`), { status: res.status });
   return res.json();
 }
 
@@ -25,6 +25,8 @@ export function ciApi(sourceToken, ciToken) {
     pull: (n) => call(sourceToken, `${SOURCE}/pulls/${n}`),
     statuses: (sha) => all(sourceToken, `${SOURCE}/commits/${sha}/statuses`),
     conclusion: async (id) => (await call(ciToken, `${CI}/actions/runs/${id}`)).conclusion,
+    // runs of the ready flow since an ISO time
+    passes: async (since) => (await call(ciToken, `${CI}/actions/workflows/pr-ready.yaml/runs?per_page=1&created=%3E%3D${since}`)).total_count,
     post: (sha, body) => call(sourceToken, `${SOURCE}/statuses/${sha}`, body),
   };
 }

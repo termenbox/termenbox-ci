@@ -7,10 +7,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { call } from './api.mjs';
+import { ciApi } from './api.mjs';
 import { SOURCE_URL, bareClone, git } from './git.mjs';
 
 const CODE = ['scripts/ledger.mjs', 'scripts/ledger-flush.mjs', '.github/process.json'];
+
+/** The ready pull requests now, and the passes of the flow in the last 24 hours. */
+export async function counts(api, now) {
+  const since = `${new Date(now - 86400e3).toISOString().slice(0, 19)}Z`;
+  return { openPrs: (await api.pulls()).filter((p) => p.draft === false).length, ticks: await api.passes(since) };
+}
 
 /** `'written'`, or `'present'` when the ledger already holds today's. Throws when it cannot be sure the ledger has it. */
 export function heartbeat({ remote, token, work, now, ticks, openPrs, env }) {
@@ -38,14 +44,12 @@ export function heartbeat({ remote, token, work, now, ticks, openPrs, env }) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const { SOURCE_TOKEN, LEDGER_TOKEN, GITHUB_TOKEN, OPEN_PRS, RUNNER_TEMP } = process.env;
+  const { SOURCE_TOKEN, LEDGER_TOKEN, GITHUB_TOKEN, RUNNER_TEMP } = process.env;
   const work = mkdtempSync(join(RUNNER_TEMP ?? tmpdir(), 'record-'));
   const now = new Date();
   try {
-    // passes of the last 24 hours
-    const since = new Date(now - 86400e3).toISOString().slice(0, 19);
-    const runs = await call(GITHUB_TOKEN, `https://api.github.com/repos/termenbox/termenbox-ci/actions/workflows/pr-ready.yaml/runs?per_page=1&created=%3E%3D${since}Z`);
-    console.log(heartbeat({ remote: SOURCE_URL, token: SOURCE_TOKEN, work, now, ticks: runs.total_count, openPrs: Number(OPEN_PRS), env: { LEDGER_TOKEN } }));
+    const found = await counts(ciApi(SOURCE_TOKEN, GITHUB_TOKEN), now);
+    console.log(heartbeat({ remote: SOURCE_URL, token: SOURCE_TOKEN, work, now, ...found, env: { LEDGER_TOKEN } }));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
