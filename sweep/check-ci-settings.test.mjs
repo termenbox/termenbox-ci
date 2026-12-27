@@ -50,6 +50,7 @@ test('good fixtures pass', () => {
 
 test('the environment the monthly sweep runs in is checked for a branch policy and needs no reviewer', () => {
   assert.ok(BRANCH_ONLY_ENVIRONMENTS.includes('security'));
+  assert.ok(BRANCH_ONLY_ENVIRONMENTS.includes('ledger-record'));
   const f = ciFixture();
   f['/environments'].environments = f['/environments'].environments.filter((e) => e.name !== 'security');
   assert.ok(ci(f).includes('environment-security-exists'));

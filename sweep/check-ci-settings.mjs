@@ -29,7 +29,7 @@ export const R2_PROBE_URL = 'https://dl.termenbox.dev/health.txt';
 // branch policy but no reviewer: one approval covers a release. The sweep's Environment has no reviewer either: its tokens only
 // read, bar one issue write on the review repo.
 export const GATED_ENVIRONMENTS = ['approve-beta', 'approve-stable', 'cloud'];
-export const BRANCH_ONLY_ENVIRONMENTS = ['beta', 'stable', 'security'];
+export const BRANCH_ONLY_ENVIRONMENTS = ['beta', 'stable', 'security', 'ledger-record'];
 export const REPOS = { ci: expectation('termenbox-ci'), private: expectation('termenbox-source') };
 // Read anonymously (a pull token, then a tag list): it needs no `read:packages` scope and proves the package is public.
 export const EXPECTED = { r2Status: 200 };
