@@ -22,14 +22,14 @@ test('one rule each, in order', () => {
   assert.equal(v([], { unreadable: true }), 'no-verdict');
   assert.equal(v([], { wanted: undefined }), 'no-verdict');
   assert.equal(v([], { changed: [] }), 'no-verdict');
-  assert.equal(v(unsure, { items: [{ item: 'a', state: 'unmet' }] }), 'block');
+  assert.equal(v(unsure, { items: [{ item: 'a', state: 'unmet' }] }), 'hold');
   assert.equal(v([], { wanted: ['g'] }), 'no-verdict');
   assert.equal(v(confirmed, { seats: failed }), 'no-verdict');
   assert.equal(v([], { seats: [seats[0]] }), 'no-verdict');
   assert.equal(v([], { changed: ['x.js', 'y.js'] }), 'no-verdict');
   assert.equal(v([], { passes: 2 }), 'no-verdict');
   assert.equal(v(confirmed), 'block');
-  assert.equal(v([], { items: [{ item: 'a', state: 'unmet' }] }), 'block');
+  assert.equal(v([], { items: [{ item: 'a', state: 'unmet' }] }), 'hold');
   assert.equal(v(unsure), 'hold');
   assert.equal(v([], { items: [{ item: 'a', state: 'met' }] }), 'hold'); // met without evidence
   assert.equal(v([]), 'pass');
@@ -197,4 +197,13 @@ test('a gate that holds never passes', () => {
   assert.equal(of(run([], [f()], [{ id: 'f1', mark: 'confirmed', cite }]).open).verdict, 'block');
   const out = effects({ verdict: 'hold' }, { open: [], gates, advisory: false });
   assert.deepEqual(out, { records: [{ verdict: 'HOLD', findings: [{ severity: 'important', security: false, gate: 'g' }] }], securityCard: false, ledger: 'HOLD' });
+});
+
+test('an unmet item only the referee reports holds; raised by the finder and confirmed it blocks', () => {
+  const items = [{ item: 'a', state: 'unmet' }];
+  assert.equal(v([], { items, asked: ['a'] }), 'hold');
+  const missing = { id: 'm', severity: 'important', missing: 'a', intent: 'must a' };
+  const open = judge({ open: [], findings: [missing], answers: [{ id: 'm', mark: 'confirmed', cite }], head: 'h1', base: 'base', read, intentText: 'it must a' }).open;
+  assert.equal(v(open, { items, asked: ['a'] }), 'block');
+  assert.equal(effects({ verdict: 'hold' }, { open: [], items, advisory: false }).records[0].findings[0].item, 'a');
 });

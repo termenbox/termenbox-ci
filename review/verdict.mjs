@@ -185,7 +185,8 @@ export function verdict({ open, unreadable, gates = {}, wanted, models, skipped,
     if (gap) return { verdict: 'no-verdict', why: gap };
   }
   if (!Array.isArray(items) || (models !== false && !Array.isArray(asked))) return { verdict: 'no-verdict', why: 'items-unreadable' };
-  if (open.some((f) => f.mark === 'confirmed' && f.valid) || items.some((i) => i.state === 'unmet')) return { verdict: 'block', why: 'finding' };
+  // an unmet item is the referee's word alone, so it holds below; missing behaviour blocks as a finding the referee confirmed
+  if (open.some((f) => f.mark === 'confirmed' && f.valid)) return { verdict: 'block', why: 'finding' };
   if (Object.values(gates).includes('hold')) return { verdict: 'hold', why: 'gate' };
   const unproven = (i) => !(i.state === 'met' && str(i.evidence));
   const unanswered = (asked ?? []).some((name) => !items.some((i) => i.item === name));
