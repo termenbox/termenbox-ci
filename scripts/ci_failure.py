@@ -3,7 +3,7 @@
 
 Used by .github/actions/finish on a failure only. Subcommands:
 
-  summary --job J --log FILE          one line (<= 100 chars) naming the job, its failing step id and the first failing test names
+  summary --job J --log FILE          one line (<= 140 chars, a commit status) naming the job, its failing step id and the first failing test names
   describe-needs  (NEEDS json on stdin)  the commit-status description (<= 140 chars) of the `ci` job
   comment --sha S --job J --run-url U --log FILE --out FILE   the issue comment: header, failing test names, last 150 log lines, scrubbed
   results --sha S --job J --run-url U --log FILE --out FILE --json FILE   every test that ran, passed or failed: a short issue comment and the full JSON, scrubbed
@@ -167,10 +167,11 @@ def failed_step(log):
 
 
 def summary(job, log, environ):
-    """`job: name, name, name`, else `job failed at step`, else `job failed`; scrubbed, at most 100 characters."""
+    """`job: name, name, name`, else `job failed at step`, else `job failed`; scrubbed, at most 140 characters.
+    An assertion gets more room than a test name: it says what a script waited for."""
     # the job and step ids come from the workflow, not the log; the runner's own env (GITHUB_JOB) would blank them
     job = short_name(job, 40)
-    names = [short_name(scrub(n, environ), 40) for n in parse_test_names(log)[:3]]
+    names = [short_name(scrub(n, environ), 120 if n.startswith("assertion: ") else 40) for n in parse_test_names(log)[:3]]
     step = failed_step(log)
     if names:
         line = f"{job}: " + ", ".join(names)
@@ -179,7 +180,7 @@ def summary(job, log, environ):
     else:
         line = f"{job} failed"
     line = line.replace("\n", " ")
-    return line if len(line) <= 100 else line[:97] + "..."
+    return line if len(line) <= 140 else line[:137] + "..."
 
 
 def describe_needs(needs):

@@ -53,3 +53,20 @@ test("a long list is cut to fit one comment and says so", () => {
   assert.ok(out.length <= 65536);
   assert.match(out, /list cut/);
 });
+
+test("the summary keeps the name of what a script waited for", () => {
+  // The sealed log may not be kept, and then this line is all there is.
+  const d = mkdtempSync(join(tmpdir(), "sum-"));
+  const wait = "timed out waiting for the workspace to show the agent's reply (20000 ms)";
+  writeFileSync(join(d, "log"), `FAIL: Error: ${wait}\n=== acp: FAILED in 33 s ===\n`);
+  const r = spawnSync("python3", ["-I", py, "summary", "--job", "e2e", "--log", join(d, "log")], { env: { PATH: process.env.PATH }, encoding: "utf8" });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout.trim(), "e2e: acp, assertion: timed out waiting for the workspace to show the agent?s reply (20000 ms)");
+});
+
+test("a long summary stays within a commit status", () => {
+  const d = mkdtempSync(join(tmpdir(), "sum-"));
+  writeFileSync(join(d, "log"), `FAIL: Error: ${"waiting ".repeat(60)}\n=== acp: FAILED in 33 s ===\n`);
+  const r = spawnSync("python3", ["-I", py, "summary", "--job", "e2e", "--log", join(d, "log")], { env: { PATH: process.env.PATH }, encoding: "utf8" });
+  assert.ok(r.stdout.trim().length <= 140);
+});
