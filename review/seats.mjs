@@ -2,6 +2,7 @@
 // module, so they come from the harness's own checkout; anything else a seat is told comes from the base tree. What a
 // tree or a diff says reaches a model as data only. No shell, no network, no token.
 
+import { randomBytes } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, sep } from 'node:path';
 
@@ -12,6 +13,9 @@ const MAX_CHARS = 100_000;
 const MAX_FILE = 1_000_000;
 const MAX_MATCHES = 100;
 const MAX_LINE = 300;
+const MAX_FOUND = 20_000;
+// a file name or a line must not start what looks like another match
+const flat = (s) => s.replace(/[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 
 const prompt = (seat) => readFileSync(new URL(`./prompts/${seat}.md`, import.meta.url), 'utf8');
 
@@ -74,22 +78,37 @@ export function createReader(trees) {
     if (!SIDES.includes(side)) return no('side');
     if (typeof needle !== 'string' || needle === '') return no('text');
     const matches = [];
+    let size = 0;
     let truncated = false;
+    let full = false;
     const walk = (dir) => {
-      for (const e of readdirSync(join(roots[side], dir), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-        if (matches.length >= MAX_MATCHES) { truncated = true; return; }
-        const rel = dir ? `${dir}/${e.name}` : e.name;
+      // names as bytes: one that is not UTF-8 cannot be opened under its decoded form
+      const entries = readdirSync(join(roots[side], dir), { withFileTypes: true, encoding: 'buffer' }).sort((a, b) => Buffer.compare(a.name, b.name));
+      for (const e of entries) {
+        if (full) return;
+        const name = e.name.toString();
         // a symlink is neither, so it is never followed
-        if (e.isDirectory()) { if (e.name.toLowerCase() !== '.git') walk(rel); continue; }
-        if (!e.isFile()) continue;
-        const full = join(roots[side], rel);
-        if (lstatSync(full).size > MAX_FILE) { truncated = true; continue; }
-        const lines = text(full)?.split('\n') ?? [];
-        for (const [n, line] of lines.entries()) {
-          if (!line.includes(needle)) continue;
-          if (matches.length >= MAX_MATCHES) { truncated = true; break; }
-          matches.push(`${rel}:${n + 1}: ${line.slice(0, MAX_LINE)}`);
+        if (!e.isDirectory() && !e.isFile()) continue;
+        if (!Buffer.from(name).equals(e.name)) { truncated = true; continue; }
+        const rel = dir ? `${dir}/${name}` : name;
+        try {
+          if (e.isDirectory()) { if (name.toLowerCase() !== '.git') walk(rel); } else scan(rel);
+        } catch {
+          truncated = true;
         }
+      }
+    };
+    const scan = (rel) => {
+      const path = join(roots[side], rel);
+      const all = lstatSync(path).size > MAX_FILE ? null : text(path);
+      // too large or not text: not searched, so not all of the tree is shown
+      if (all === null) { truncated = true; return; }
+      for (const [n, line] of all.split('\n').entries()) {
+        if (!line.includes(needle)) continue;
+        const match = `${flat(rel)}:${n + 1}: ${flat(line.slice(0, MAX_LINE))}`;
+        size += match.length + 1;
+        if (matches.length >= MAX_MATCHES || size > MAX_FOUND) { full = truncated = true; return; }
+        matches.push(match);
       }
     };
     walk('');
@@ -129,12 +148,13 @@ export function finderRequest({ reader, brief, changed, diff, intentText = '' })
 }
 
 /**
- * The finder passes' lists as one, under ids the harness gives, unique across heads. A model's own id is dropped. Null
- * when a pass gave no list, which the verdict core reads as malformed.
+ * The finder passes' lists as one, under ids the harness gives, unique across heads and across retries of one head. A
+ * model's own id is dropped. Null when a pass gave no list, which the verdict core reads as malformed.
  */
 export function numberFindings(passes, head) {
   if (!Array.isArray(passes) || !passes.every(Array.isArray)) return null;
-  return passes.flat().map((f, n) => ({ ...f, id: `${head}-${n}` }));
+  const attempt = randomBytes(6).toString('hex');
+  return passes.flat().map((f, n) => ({ ...f, id: `${head}-${attempt}-${n}` }));
 }
 
 // nothing about who raised a finding, or what was answered before
@@ -147,16 +167,18 @@ export function refereeRequest({ reader, brief, changed, diff, intentText = '', 
 }
 
 /**
- * A seat's answer made safe to seal: every string holding the model key, also spaced out or encoded, is replaced, so
- * the finding itself survives. `leaked` says that one was.
+ * A seat's answer made safe to seal: a string holding the model key is replaced whole, so the finding itself survives,
+ * and `leaked` says that one was. Found: the key as is, reversed, in base64 or hex, in any letter case and with anything
+ * but ASCII letters and digits between its characters. Not found: a key split over several strings, or encoded otherwise.
  */
 export function scrub(value, key) {
   if (typeof key !== 'string' || key.length < 16) throw new Error('seats: no model key to scan for');
   const bytes = Buffer.from(key);
-  const forms = [key, bytes.toString('base64').replace(/=+$/, ''), bytes.toString('base64url'), bytes.toString('hex'), [...key].reverse().join('')];
+  const pack = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const forms = [key, bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex'), [...key].reverse().join('')].map(pack);
   let leaked = false;
   const holds = (s) => {
-    const packed = s.replace(/\s+/g, '');
+    const packed = pack(s);
     return forms.some((f) => packed.includes(f));
   };
   const walk = (x) => {
