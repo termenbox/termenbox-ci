@@ -218,9 +218,18 @@ test('a record that cannot be read, or of another pull request, fails the job an
   }
 });
 
-test('a change that cannot be opened keeps a serious finding open', () => {
-  const { store } = run({ finder: finder({ base: '0'.repeat(40), findings: [finding()] }), referee: referee([confirmed]) });
-  assert.deepEqual([state(store.issues[0]).open[0].valid, state(store.issues[0]).last.verdict], [false, 'hold']);
+test('a change that cannot be opened fails the job, judges nothing into the store and delivers the findings', () => {
+  const gone = '0'.repeat(40);
+  const { code, store } = run({ finder: finder({ base: gone, findings: [finding({ security: true })] }), referee: referee([confirmed]) });
+  assert.equal(code, 1);
+  assert.deepEqual(store.issues.map((i) => i.title), ['Security card: source pull request 7']);
+  assert.ok(store.issues[0].body.includes(SECRET));
+  // a stored finding is not rewritten either, and later heads have no verdict until the delivered findings are dealt with
+  const stored = run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) }).store;
+  const before = stored.issues[0].body;
+  assert.equal(run({ finder: finder({ base: gone, findings: [finding({ failure: 'other' })] }), referee: referee() }, stored).code, 1);
+  assert.equal(stored.issues[0].body, before);
+  later(stored);
 });
 
 test('a string shaped like a model key is never written, and raises a card', () => {

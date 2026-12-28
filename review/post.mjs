@@ -66,12 +66,12 @@ function records(dir, pr) {
   return { finder, referee, bad, leaked };
 }
 
-/** `read` of the recorded change; when it cannot be opened nothing can be told, and a finding only the owner clears. */
+/** `read` of the recorded change, or null when it cannot be opened: then no finding can be placed. */
 function reader(finder, gitDir, work) {
   try {
     return openChange({ gitDir, scratch: work, baseTip: finder.base, head: finder.head }).read;
   } catch {
-    return () => null;
+    return null;
   }
 }
 
@@ -133,13 +133,16 @@ function post({ pr, out, gitDir, work, api }) {
   const stored = new Set((state.open ?? []).map((f) => f?.id));
   const settles = (a) => a?.mark === 'fixed' || a?.mark === 'refuted';
   const heard = (a) => (!settles(a) || (counted && !(unshown && stored.has(a?.id))) ? a : { ...a, mark: 'unsure' });
+  const read = finder ? reader(finder, gitDir, work) : null;
+  // judged without the trees, every finding would be stored as one only the owner clears
+  const unplaced = !!finder && !read && [finder.findings, referee?.answers].some((l) => l?.length);
   const judged = judge({
     open: state.open,
     findings: finder?.findings ?? [],
     answers: (referee?.answers ?? []).map(heard),
     head,
     base: finder?.base,
-    read: finder ? reader(finder, gitDir, work) : () => null,
+    read: read ?? (() => null),
     intentText: finder?.intentText,
   });
   const seats = [...(finder?.seats ?? []).filter((s) => s.seat === 'finder'), ...(referee?.seats ?? []).filter((s) => s.seat === 'referee')];
@@ -162,7 +165,7 @@ function post({ pr, out, gitDir, work, api }) {
     deliver(api, `${due.length ? CARD : NOT_STORED}: source pull request ${pr}`, { last, leaked: keyed, open, nits, closed: judged.closed, items });
   };
 
-  if (judged.unreadable) {
+  if (judged.unreadable || unplaced) {
     if (due.length || open.length || nits.length) unstored();
     return false;
   }
