@@ -22,7 +22,7 @@ const UNSTORED = 'review-unstored';
 const MAX_BODY = 60_000;
 const SHA = /^[0-9a-f]{40}$/;
 
-function ghApi(method, path, body) {
+export function ghApi(method, path, body) {
   const args = ['api', '-X', method, path, ...(body ? ['--input', '-'] : [])];
   const out = execFileSync('gh', args, { input: body ? JSON.stringify(body) : '', encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 26, stdio: ['pipe', 'pipe', 'ignore'] });
   return out.trim() ? JSON.parse(out) : {};
@@ -151,6 +151,11 @@ function post({ pr, out, gitDir, work, api }) {
   const context = { gates: {}, models, passes: finder?.passes ?? 1, items };
   const result = verdict({ ...context, open: judged.open, unreadable: judged.unreadable || unshown, malformed: judged.malformed, wanted: [], skipped: finder?.skipped, seats, changed: finder?.changed, asked: finder?.asked ?? [] });
   const { securityCard, ledger } = effects(result, { ...context, open: judged.open, nits: judged.nits });
+
+  // for the run's record; without it the verdict is still written
+  try {
+    writeFileSync(join(out, 'judged.json'), JSON.stringify({ ...result, open: judged.open, nits: judged.nits, closed: judged.closed }));
+  } catch { /* the record then has no verdict */ }
 
   // the cited code is read here, after the records were scrubbed
   let inCode = false;

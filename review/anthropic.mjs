@@ -67,9 +67,11 @@ export async function ask({ client, provider, dataClass, system, messages, schem
     history.push({ role: 'assistant', content: msg.content }, { role: 'user', content: results });
   }
   if (msg?.stop_reason !== 'end_turn') return { ok: false, why: `stop-${msg?.stop_reason ?? 'none'}`, usage };
+  let text;
   try {
-    return { ok: true, value: JSON.parse(msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('')), usage };
+    text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    return { ok: true, value: JSON.parse(text), usage };
   } catch {
-    return { ok: false, why: 'bad-json', usage };
+    return { ok: false, why: 'bad-json', usage, text };
   }
 }

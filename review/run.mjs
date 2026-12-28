@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { ask, createClient, startReview } from './anthropic.mjs';
 import { chooseIntent, covered, diffText, openChange } from './change.mjs';
 import { outOfScope } from './hardstop.mjs';
+import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
+import { redact } from './verdict.mjs';
 
 const SOURCE = 'termenbox/termenbox-source';
 const provider = JSON.parse(readFileSync(new URL('./provider.json', import.meta.url), 'utf8'));
@@ -31,6 +33,9 @@ function baseTip(pr, gitDir) {
   if (!/^[0-9a-f]{40}$/.test(pr.merge_commit_sha ?? '')) throw new Error('review: no merge commit');
   return execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', `${pr.merge_commit_sha}^1`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
+
+// kept for the run's record; a key-shaped string of the change is not a leak of the job's key
+const sentOf = ({ system, messages }) => ({ system: redact(system), message: redact(messages[0].content) });
 
 const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: baseTip(pr, gitDir), head: pr?.head?.sha });
 
@@ -71,20 +76,28 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const { diff, included } = diffText(change);
   const passes = passesFor(change);
   let leaked = false;
+  let sent;
   const results = await Promise.all(Array.from({ length: passes }, async () => {
     const reader = createReader(trees);
     const request = finderRequest({ reader, changed: change.changed, diff, intentText });
-    const answer = await ask({ client, provider, dataClass: 'private', run: reader.run, ...request });
+    sent ??= sentOf(request);
+    const calls = [];
+    const from = Date.now();
+    const answer = await ask({ client, provider, dataClass: 'private', run: track(reader.run, calls), ...request });
     const received = reader.received();
-    const seat = { seat: 'finder', ok: false, received, covered: covered(change.entries, included, received), usage: answer.usage };
-    if (!answer.ok) return { seat: { ...seat, why: answer.why } };
-    const clean = scrub(answer.value, key);
+    const looked = scrub(calls, key);
+    leaked ||= looked.leaked;
+    const seat = { seat: 'finder', ok: false, received, covered: covered(change.entries, included, received), usage: answer.usage, ms: Date.now() - from, calls: looked.value };
+    // a reply that cannot be used is kept for the record
+    const clean = scrub(answer.ok ? answer.value : answer.text, key);
     leaked ||= clean.leaked;
-    if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer' } };
+    if (!answer.ok) return { seat: { ...seat, why: answer.why, reply: clean.value } };
+    if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer', reply: JSON.stringify(clean.value) } };
     return { seat: { ...seat, ok: true }, findings: clean.value.findings };
   }));
   const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
-  return { ...record, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
+  const diffed = [...included].map((e) => ({ path: e.path, from: e.from, ...hunks(change.patch(e)) }));
+  return { ...record, sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
 }
 
 /** The referee's record. `stored` is the open set of earlier heads; it is listed first, so its entry of an id stays. */
@@ -93,13 +106,17 @@ export async function refereeStage({ finder, pr, gitDir, work, client, key, stor
   if (change.head !== finder.head || change.base !== finder.base) throw new Error('review: the record is of another change');
   const reader = createReader(change.writeTrees(join(work, 'trees')));
   const request = refereeRequest({ reader, changed: change.changed, diff: diffText(change).diff, intentText: finder.intentText, findings: [...stored, ...finder.findings], asked: finder.asked });
-  const answer = await ask({ client, provider, dataClass: 'private', run: reader.run, ...request });
-  const seat = { seat: 'referee', ok: false, received: reader.received(), usage: answer.usage };
-  const record = { head: change.head, answers: null, items: null, leaked: false };
-  if (!answer.ok) return { ...record, seats: [{ ...seat, why: answer.why }] };
-  const { value, leaked } = scrub(answer.value, key);
-  if (!Array.isArray(value?.answers) || !Array.isArray(value?.items)) return { ...record, leaked, seats: [{ ...seat, why: 'bad-answer' }] };
-  return { ...record, answers: value.answers, items: value.items, leaked, seats: [{ ...seat, ok: true }] };
+  const calls = [];
+  const from = Date.now();
+  const answer = await ask({ client, provider, dataClass: 'private', run: track(reader.run, calls), ...request });
+  const looked = scrub(calls, key);
+  const seat = { seat: 'referee', ok: false, received: reader.received(), usage: answer.usage, ms: Date.now() - from, calls: looked.value };
+  const record = { head: change.head, sent: sentOf(request), answers: null, items: null, leaked: looked.leaked };
+  const { value, leaked } = scrub(answer.ok ? answer.value : answer.text, key);
+  record.leaked ||= leaked;
+  if (!answer.ok) return { ...record, seats: [{ ...seat, why: answer.why, reply: value }] };
+  if (!Array.isArray(value?.answers) || !Array.isArray(value?.items)) return { ...record, seats: [{ ...seat, why: 'bad-answer', reply: JSON.stringify(value) }] };
+  return { ...record, answers: value.answers, items: value.items, seats: [{ ...seat, ok: true }] };
 }
 
 /** The open findings of earlier heads as the job before wrote them; `storeRead` false when they are not all there. */
