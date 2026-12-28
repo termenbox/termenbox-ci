@@ -3,7 +3,8 @@ run-name: Auto Land
 
 # Lands the oldest pull request of the source repo that has passed every gate. It does nothing unless the source's base
 # branch switches it on and the lander app's key is there. No pull request can start it. Only the gates job runs code of
-# a pull request, and it holds no key; the lander's key becomes a token inside the one step that writes. Every run has
+# a pull request: no key is used in it after that code starts, which gets a read token alone; the lander's key becomes a
+# token inside the one step that writes. Every run has
 # the same jobs and steps and prints nothing but one word per step.
 on:
   schedule:

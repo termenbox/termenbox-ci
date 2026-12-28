@@ -64,38 +64,51 @@ async function queueSlow(api, cfg) {
   return !(seconds.length && seconds[Math.floor(seconds.length / 2)] < cfg.auto_land.ci_wait_p50_seconds_max);
 }
 
-const patchId = (gitDir, tip, head) => {
+// The change of `head` against its base, byte for byte but for what moves when the base does: blob names and line
+// numbers. (`git patch-id` ignores whitespace, and its `--verbatim` needs a newer git than every box has.)
+const change = (gitDir, tip, head) => {
   const base = git(gitDir, ['merge-base', tip, head]).toString().trim();
-  const diff = git(gitDir, ['diff', '--no-ext-diff', '--no-textconv', base, head, '--']);
-  return execFileSync('git', ['patch-id', '--stable'], { input: diff, encoding: 'utf8' }).split(' ')[0];
+  return git(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', base, head, '--']).toString('latin1').replace(/^index .*$/gm, '').replace(/^@@ .*$/gm, '@@');
 };
 
+/**
+ * Whether the lander's update-branch made this merge. A git author name or email is anyone's to set, so GitHub is asked:
+ * the account it gives the commit to, and its own signature as the committer.
+ */
+async function landerMerge(api, cfg, sha) {
+  const c = await api.commit(sha);
+  return c.author?.login === cfg.lander_app && c.committer?.login === 'web-flow' && c.commit?.verification?.verified === true;
+}
+
 /** `head` and the heads before it that the lander's base merges left with the same change, newest first. */
-function carried(gitDir, tip, head, lander) {
+async function carried(api, cfg, gitDir, tip, head) {
   const heads = [head];
-  const id = patchId(gitDir, tip, head);
+  const same = change(gitDir, tip, head);
   for (let at = head; ; ) {
-    const [author, parents] = git(gitDir, ['log', '-1', '--format=%an%x00%P', at, '--']).toString().trim().split('\0');
-    const [before, merged, more] = parents.split(' ');
-    if (author !== lander || !merged || more) return heads;
+    const [before, merged, more] = git(gitDir, ['log', '-1', '--format=%P', at, '--']).toString().trim().split(' ');
+    if (!merged || more) return heads;
     try {
       git(gitDir, ['merge-base', '--is-ancestor', merged, tip]);
     } catch {
       return heads;
     }
-    if (patchId(gitDir, tip, before) !== id) return heads;
+    if (change(gitDir, tip, before) !== same || !(await landerMerge(api, cfg, at))) return heads;
     heads.push((at = before));
   }
 }
 
-/** When the unbroken `window` state of these heads began, or null when the newest head is not in it. */
+/**
+ * When the unbroken `window` state of these heads began, or null when the newest head is not in it. A head's own wait for
+ * CI, before its first window, does not break it; every other state does, on this head and on all before it.
+ */
 async function windowSince(api, cfg, heads) {
   let since = null;
   for (const [i, sha] of heads.entries()) {
+    let waited = false;
     for (const s of (await api.statuses(sha)).filter((x) => x.context === 'flow' && x.creator?.login === cfg.status_app)) {
-      if (!s.description?.startsWith('window')) break;
-      const at = Date.parse(s.created_at);
-      since = since === null ? at : Math.min(since, at);
+      if (s.description?.startsWith('needs:ci')) waited = true;
+      else if (waited || !s.description?.startsWith('window')) return since;
+      else since = Math.min(since ?? Infinity, Date.parse(s.created_at));
     }
     if (i === 0 && since === null) return null;
   }
@@ -122,7 +135,7 @@ export async function pick({ api, remote, token, work, now = new Date(), records
   for (const pr of prs) {
     const sha = pr.head.sha;
     if (exempt({ gitDir, cfg, tip, head: sha, now })) continue;
-    const heads = carried(gitDir, tip, sha, cfg.lander_app);
+    const heads = await carried(api, cfg, gitDir, tip, sha);
     const statuses = await api.statuses(sha);
     const found = await stateOf({ api, pr, gitDir, work: mkdtempSync(join(work, 'pr-')), cfg, tip, statuses, reviews: await records(pr, heads) });
     if (found.state !== 'window') continue;
@@ -132,7 +145,10 @@ export async function pick({ api, remote, token, work, now = new Date(), records
     const since = await windowSince(api, cfg, heads);
     if (since === null || !(now - since >= minutes * 60e3)) continue;
     if (!found.behind) return { action: 'merge', pr: pr.number, sha };
-    const updates = git(gitDir, ['log', '--merges', '--format=%an', `${tip}..${sha}`, '--']).toString().split('\n').filter((a) => a === cfg.lander_app).length;
+    let updates = 0;
+    for (const at of git(gitDir, ['log', '--merges', '--format=%H', `${tip}..${sha}`, '--']).toString().split('\n').filter(Boolean)) {
+      if (await landerMerge(api, cfg, at)) updates++;
+    }
     if (updates < cfg.auto_land.max_update_rounds) return { action: 'update', pr: pr.number, sha };
   }
   return none;
@@ -199,6 +215,7 @@ export function landerApi(sourceToken, ciToken) {
     pauses: () => call(sourceToken, `${repo}/issues?state=open&labels=${PAUSE}&per_page=1`),
     timeline: (n) => all(sourceToken, `${repo}/issues/${n}/timeline`),
     reviews: (n) => all(sourceToken, `${repo}/pulls/${n}/reviews`),
+    commit: (sha) => call(sourceToken, `${repo}/commits/${sha}`),
     files: async (n) => (await all(sourceToken, `${repo}/pulls/${n}/files`)).map((f) => f.filename),
     commits: (n) => all(sourceToken, `${repo}/pulls/${n}/commits`),
     developCommits: async () => (await call(sourceToken, `${repo}/commits?sha=develop&per_page=20`)).map((c) => c.sha),

@@ -69,6 +69,8 @@ function source(files = { 'docs/plans/a.md': 'a\n' }, { behind = false } = {}) {
 const status = (context, description, min, state = 'success') => ({ context, description, state, creator: { login: REPORTER }, created_at: ago(min), target_url: 'https://github.com/termenbox/termenbox-ci/actions/runs/1' });
 const PR = (head, over = {}) => ({ number: 7, state: 'open', draft: false, user: { login: 'agent[bot]' }, labels: [{ name: 'auto-land' }], base: { ref: 'develop' }, head: { sha: head, ref: 'x', repo: { full_name: 'termenbox/termenbox-source' } }, ...over });
 
+// a commit as REST gives it; a merge the lander's update-branch made is signed by GitHub as its committer
+const byLander = (committer = 'web-flow', verified = true) => ({ author: { login: LANDER }, committer: { login: committer }, commit: { verification: { verified } } });
 /** Every call is a read but `update`. `over` replaces one answer. */
 function fake(head, over = {}) {
   const pr = over.pr ?? PR(head);
@@ -87,6 +89,7 @@ function fake(head, over = {}) {
     landings: async () => 0,
     queueWaits: async () => [5, 10, 20],
     update: async (...a) => updated.push(a),
+    commit: async () => byLander(),
     ...over,
   };
 }
@@ -124,6 +127,7 @@ test('each gate alone keeps the lander waiting', async () => {
     cap: { landings: async () => 2 },
     'slow queue': { queueWaits: async () => [70, 80, 5] },
     'unknown queue': { queueWaits: async () => [] },
+    'a head in another repo': { pr: PR(a.head, { head: { sha: a.head, repo: { full_name: 'stranger/termenbox-source' } } }) },
   };
   // a plans-only change has no veto minutes, so the window case needs source
   const code = source({ 'src/a.js': '1\n' });
@@ -150,16 +154,73 @@ test('a source change waits for a passing record of review/verdict.mjs', async (
   assert.equal((await run(a, fake(a.head), { records: async () => records('pass') })).action, 'merge');
 });
 
+const CODE = { 'src/a.js': '1\n2\n3\n4\n5\n6\n7\n8\n9\n' };
+/** `develop` moves and is merged into pull request 7, `rounds` times; `edit` changes what the last merge commit holds. */
+function updated({ rounds = 1, edit, onDevelop = () => ({ 'other.md': 'x\n' }) } = {}) {
+  const dir = mkdtempSync(join(root, 'src-'));
+  git(dir, 'init', '-q', '-b', 'develop');
+  commit(dir, { ...FLOW, ...CODE });
+  git(dir, 'checkout', '-q', '-b', 'pr7');
+  const first = commit(dir, { 'src/a.js': CODE['src/a.js'].replace('8\n', 'eight\n') });
+  for (let i = 0; i < rounds; i++) {
+    git(dir, 'checkout', '-q', 'develop');
+    commit(dir, onDevelop(i));
+    git(dir, 'checkout', '-q', 'pr7');
+    git(dir, '-c', `user.name=${LANDER}`, 'merge', '-q', '--no-ff', '--no-edit', 'develop');
+  }
+  if (edit) {
+    for (const [path, text] of Object.entries(edit(readFileSync(join(dir, 'src/a.js'), 'utf8')))) writeFileSync(join(dir, path), text);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '--amend', '--no-edit');
+  }
+  const head = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'update-ref', 'refs/pull/7/head', head);
+  git(dir, 'checkout', '-q', 'develop');
+  return { dir, head, first };
+}
+const flow = (description, min) => status('flow', description, min);
+/** The new head has only just entered its window; `older` are the statuses of the head before it, newest first. */
+const after7 = (src, { newest = [flow('window', 0)], older = [flow('window', 30)], ...over } = {}) => fake(src.head, {
+  statuses: async (sha) => (sha === 'd1' ? [status('ci', '', 60)] : [...(sha === src.head ? newest : sha === src.first ? older : []), status('ci', '', 40)]), ...over,
+});
+const passed = { records: async () => records('pass') };
+
 test('the window carries over the lander base merge that left the change as it was', async () => {
-  const src = source(undefined, { behind: true });
-  git(src.dir, 'checkout', '-q', 'pr7');
-  git(src.dir, '-c', `user.name=${LANDER}`, 'merge', '-q', '--no-ff', '--no-edit', 'develop');
-  const head = git(src.dir, 'rev-parse', 'HEAD');
-  git(src.dir, 'update-ref', 'refs/pull/7/head', head);
-  git(src.dir, 'checkout', '-q', 'develop');
-  const code = async (sha) => (sha === 'd1' ? [status('ci', '', 60)] : [status('flow', 'window', sha === src.head ? 30 : 0), status('ci', '', 40)]);
-  const api = fake(head, { statuses: code, pr: PR(head, { labels: [{ name: 'auto-land' }] }) });
-  assert.deepEqual(await run(src, api), { action: 'merge', pr: 7, sha: head });
+  for (const src of [updated(), updated({ onDevelop: () => ({ 'src/a.js': `0\n${CODE['src/a.js']}` }) })]) {
+    assert.deepEqual(await run(src, after7(src), passed), { action: 'merge', pr: 7, sha: src.head });
+  }
+});
+
+test('nothing carries over a merge that changed the diff, or one the lander did not make', async () => {
+  for (const [name, edit] of [['another line', (t) => ({ 'src/a.js': `${t}10\n` })], ['whitespace only', (t) => ({ 'src/a.js': t.replace('eight', '  eight') })]]) {
+    const src = updated({ edit });
+    assert.deepEqual(await run(src, after7(src), passed), NONE, name);
+  }
+  const src = updated();
+  for (const [name, commit] of [['another committer', byLander(LANDER)], ['unsigned', byLander('web-flow', false)], ['another author', { ...byLander(), author: { login: 'agent[bot]' } }], ['no account', { ...byLander(), author: null }]]) {
+    assert.deepEqual(await run(src, after7(src, { commit: async () => commit }), passed), NONE, name);
+  }
+});
+
+test('an older window counts across a wait for CI, and not across a failure or a stop', async () => {
+  const src = updated();
+  const merge = { action: 'merge', pr: 7, sha: src.head };
+  assert.deepEqual(await run(src, after7(src, { newest: [flow('window', 0), flow('needs:ci ci', 1)] }), passed), merge);
+  for (const state of ['needs:fix', 'stop:edge', 'needs:rebase']) {
+    assert.deepEqual(await run(src, after7(src, { newest: [flow('window', 0), flow(state, 1)] }), passed), NONE, state);
+    assert.deepEqual(await run(src, after7(src, { older: [flow(state, 2), flow('window', 30)] }), passed), NONE, `${state} on the head before`);
+  }
+  assert.deepEqual(await run(src, after7(src, { newest: [flow('window', 0), flow('needs:ci ci', 1), flow('window', 2)] }), passed), NONE, 'a second wait on one head');
+});
+
+test('a head is updated no more than the set number of rounds', async () => {
+  for (const [rounds, action] of [[2, 'update'], [3, 'none']]) {
+    const src = updated({ rounds, onDevelop: (i) => ({ [`other${i}.md`]: 'x\n' }) });
+    git(src.dir, 'checkout', '-q', 'develop');
+    commit(src.dir, { 'late.md': 'x\n' });
+    const api = fake(src.head, { statuses: async (sha) => (sha === 'd1' ? [status('ci', '', 60)] : [flow('window', 30), status('ci', '', 40)]) });
+    assert.equal((await run(src, api, passed)).action, action, `${rounds} rounds`);
+  }
 });
 
 const SHA = 'a'.repeat(40);
@@ -187,12 +248,21 @@ test('merge refuses a base that is not develop before any token is minted', asyn
 });
 
 test('update and merge do nothing and mint nothing when off, unnamed, held or without the app', async () => {
+  const held = PR(SHA, { labels: [{ name: 'auto-land' }, { name: 'hold' }] });
   for (const step of [update, merge]) {
-    for (const over of [{ api: fake(SHA, { config: async () => config(false) }) }, { pr: null, sha: '' }, { app: { appId: '', appKey: '' } }, { api: fake(SHA, { pauses: async () => [{}] }) }, { api: fake('b'.repeat(40)) }]) {
+    for (const over of [{ api: fake(SHA, { config: async () => config(false) }) }, { pr: null, sha: '' }, { app: { appId: '', appKey: '' } }, { api: fake(SHA, { pauses: async () => [{}] }) }, { api: fake('b'.repeat(40)) }, { api: fake(SHA, { pr: held }) }, { api: fake(SHA, { pr: PR(SHA, { head: { sha: SHA, repo: { full_name: 'stranger/termenbox-source' } } }) }) }]) {
       const w = write(over.api ?? fake(SHA));
       assert.equal(await step({ ...w.opts, ...over }), 'idle');
       assert.deepEqual(w.calls, { mint: [], exec: [] });
     }
+  }
+});
+
+test('merge does nothing and mints nothing on a red develop or at the cap', async () => {
+  for (const over of [{ statuses: async () => [status('ci', '', 60, 'failure')] }, { landings: async () => 2 }]) {
+    const w = write(fake(SHA, over));
+    assert.equal(await merge(w.opts), 'idle');
+    assert.deepEqual(w.calls, { mint: [], exec: [] });
   }
 });
 
