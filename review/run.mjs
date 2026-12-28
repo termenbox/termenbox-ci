@@ -11,11 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { ask, createClient, startReview } from './anthropic.mjs';
 import { chooseIntent, covered, diffText, openChange } from './change.mjs';
 import { outOfScope } from './hardstop.mjs';
+import { mapped, MAP, readContext } from './learn/context.mjs';
+import { choose, LESSONS, parse } from './learn/lessons.mjs';
 import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
 import { redact } from './verdict.mjs';
 
-const SOURCE = 'termenbox/termenbox-source';
+export const SOURCE = 'termenbox/termenbox-source';
 const provider = JSON.parse(readFileSync(new URL('./provider.json', import.meta.url), 'utf8'));
 
 /** Start times of the reviews so far, from this workflow's run list; every attempt of a run is one. */
@@ -40,17 +42,31 @@ const sentOf = ({ system, messages }) => ({ system: redact(system), message: red
 const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: baseTip(pr, gitDir), head: pr?.head?.sha });
 
 /** Passes the size asks for, by the tiers the base records; a size it cannot tell takes two. */
-function passesFor(change) {
+function passesFor(change, rules) {
   try {
-    const { small } = JSON.parse(change.read(change.base, '.github/process.json')).auto_land.size;
+    const { small } = JSON.parse(rules).auto_land.size;
     return change.lines <= small.lines && change.entries.length <= small.files ? 1 : 2;
   } catch {
     return 2;
   }
 }
 
-/** The finder's record, or `{ refused }` before any model call. */
-export async function finderStage({ pr, gitDir, work, starts, now, client, key }) {
+/** The file `path` of commit `tip`; null where there is none. One that is there and cannot be read throws. */
+export function fileAt(gitDir, tip, path) {
+  const git = (...args) => execFileSync('git', ['--git-dir', gitDir, '--literal-pathspecs', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] });
+  const entry = git('ls-tree', '--full-tree', tip, '--', path);
+  if (!entry) return null;
+  // a directory, a symlink or a submodule is no file to read
+  if (!entry.startsWith('100')) throw new Error('review: not a file');
+  return git('cat-file', 'blob', `${tip}:${path}`);
+}
+
+/**
+ * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
+ * the rules of that commit, not of its own base. `lessons` is the replay's too: a set to try in place of the merged one.
+ * The live job gives neither.
+ */
+export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip, lessons }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
   // a field that cannot be read refuses as the bad value does
   // merged ones are reviewed by hand, to price a review
@@ -61,7 +77,7 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };
   let scope;
   try {
-    scope = outOfScope({ pr, tip: baseTip(pr, gitDir), change, gitDir, work });
+    scope = outOfScope({ pr, tip: rulesTip ?? baseTip(pr, gitDir), change, gitDir, work });
   } catch {
     return { refused: 'hard-stop-unreadable' };
   }
@@ -74,14 +90,20 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const { intentText, asked, left } = chooseIntent(change, pr.head.ref);
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
-  const passes = passesFor(change);
+  const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
+  const paths = mapped(fileAt(gitDir, rulesTip ?? change.base, MAP), change.changed);
+  const asking = choose(lessons ?? parse(fileAt(gitDir, rulesTip ?? change.base, LESSONS)), change.changed);
+  const ids = asking.map((l) => l.id);
+  // only a lesson that was shown can be named
+  const known = ({ lesson, ...f }) => (ids.includes(lesson) ? { ...f, lesson } : f);
   let leaked = false;
   let sent;
   const results = await Promise.all(Array.from({ length: passes }, async () => {
     const reader = createReader(trees);
-    const request = finderRequest({ reader, changed: change.changed, diff, intentText });
-    sent ??= sentOf(request);
     const calls = [];
+    const alsoRead = readContext({ reader, probe: createReader(trees), calls, paths });
+    const request = finderRequest({ reader, changed: change.changed, diff, intentText, alsoRead, lessons: asking });
+    sent ??= sentOf(request);
     const from = Date.now();
     const answer = await ask({ client, provider, dataClass: 'private', run: track(reader.run, calls), ...request });
     const received = reader.received();
@@ -93,11 +115,11 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
     leaked ||= clean.leaked;
     if (!answer.ok) return { seat: { ...seat, why: answer.why, reply: clean.value } };
     if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer', reply: JSON.stringify(clean.value) } };
-    return { seat: { ...seat, ok: true }, findings: clean.value.findings };
+    return { seat: { ...seat, ok: true }, findings: clean.value.findings.map((f) => known(f ?? {})) };
   }));
   const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
   const diffed = [...included].map((e) => ({ path: e.path, from: e.from, ...hunks(change.patch(e)) }));
-  return { ...record, sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
+  return { ...record, ...(ids.length ? { lessons: ids } : {}), sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
 }
 
 /** The referee's record. `stored` is the open set of earlier heads; it is listed first, so its entry of an id stays. */
@@ -129,7 +151,7 @@ function storedFindings(path, pr) {
 }
 
 /** One stage from the job's environment; returns the exit code. `makeClient` is replaced in tests. */
-export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now() } = {}) {
+export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now(), rulesTip, lessons } = {}) {
   let work;
   try {
     const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -141,7 +163,7 @@ export async function main(stage, env = process.env, { makeClient = createClient
     if (!common.key || common.key.length < 16) { say('review: refused (no-key)'); return 1; }
     let record;
     if (stage === 'finder') {
-      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now });
+      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip, lessons });
     } else if (stage === 'referee') {
       const finder = json(join(out, 'finder.json'));
       if (finder.skipped) { say('review: skipped'); return 0; }

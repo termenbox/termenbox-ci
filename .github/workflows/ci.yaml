@@ -270,6 +270,9 @@ jobs:
           sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          # the history and the base, for the step that runs this pull request's tests against the source of before it
+          depth: ${{ github.event.client_payload.event == 'pull_request' && '0' || '1' }}
+          base: ${{ github.event.client_payload.event == 'pull_request' && github.event.client_payload.base || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -310,12 +313,14 @@ jobs:
           node scripts/check-commands.mjs --dist site-dist
           node scripts/check-public-pages.mjs --dist site-dist
       # The landing site deploys for exactly the paths it renders: the gate of deploy-site.yaml in this repo equals what the build reads.
-      - name: Read the deploy gate of the landing site
+      - name: Read the deploy gate of the landing site, and the script of the last step
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: .ci-gate
           persist-credentials: false
-          sparse-checkout: .github/workflows/deploy-site.yaml
+          sparse-checkout: |
+            .github/workflows/deploy-site.yaml
+            review/newtests.mjs
           sparse-checkout-cone-mode: false
 
       - name: Check the landing site deploys for exactly the paths it renders
@@ -364,6 +369,17 @@ jobs:
 
       - name: Gate - client bundle size
         run: pnpm --filter termenbox-client run check:bundle
+
+      # A note for the owner in this job's sealed log, never a check: it holds no key, its failure is ignored and it is cut off
+      # in time. Keep it the last step before the seal: it puts the source files of the checkout back as before the change.
+      - name: Run the pull request's new and edited tests against the base source
+        if: github.event.client_payload.event == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          BASE: ${{ github.event.client_payload.base }}
+          HEAD: ${{ github.event.client_payload.sha }}
+        run: node .ci-gate/review/newtests.mjs
 
       - if: always()
         id: finish
