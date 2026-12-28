@@ -20,7 +20,7 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - id: rt-src
         name: Token for the next step (contents)
@@ -65,7 +65,7 @@ jobs:
             (cd src && timeout 10m cargo test --release -p termenbox-server --lib what_the_cleaning_order_allocates -- --nocapture --test-threads=1) > run.log 2>&1 || status=1
             cat run.log >> bench.log
             echo "run $i" >> results.txt
-            grep -o 'BENCH [a-f] [A-Za-z0-9 -]*: [0-9]* bytes peak in [0-9]* calls, [0-9]* us, [0-9.]*x the input' run.log >> results.txt || status=1
+            grep -o 'BENCH [a-z] [A-Za-z0-9 -]*: [0-9]* bytes peak in [0-9]* calls, [0-9]* us, [0-9.]*x the input' run.log >> results.txt || status=1
           done
           echo "exit=$status" >> "$GITHUB_OUTPUT"
           tee -a "$GITHUB_STEP_SUMMARY" < results.txt
