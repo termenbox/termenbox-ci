@@ -29,6 +29,10 @@ function cited(read, sha, file, line) {
   return l === undefined ? null : l.trim();
 }
 
+const KEY = /sk-ant-[A-Za-z0-9_-]{8,}/g;
+/** A string shaped like a model key replaced; what is stored went through this, so it is compared through it too. */
+export const redact = (text) => text.replace(KEY, '[removed]');
+
 // blank and comment-only lines: adding one next to the cited code changes nothing
 const NOISE = /^(\/\/|#(\s|$)|\/\*(?!.*\*\/.*\S)|\{\/\*.*\*\/\}$|\*\/$|\*(\s(?!.*\*\/.*\S)|$)|<!--|--\s|$)/;
 const trimmed = (text) => text.split('\n').map((l) => l.trim());
@@ -72,7 +76,7 @@ function changedSince(f, { head, base, read }) {
   const now = read(head, f.file);
   if (now === false) return true;
   if (typeof now !== 'string') return false;
-  return !holds(now, f.code);
+  return !holds(redact(now), f.code.map((l) => l && redact(l)));
 }
 
 /** An entry as `judge` wrote it; anything else means the store is damaged. */
