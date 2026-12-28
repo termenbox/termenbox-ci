@@ -1,0 +1,116 @@
+name: Install protection
+
+# Installs one source ref, or a published release, on this throwaway runner (a virtual machine with systemd) by running
+# that ref's scripts/install-protection-drive.sh. The log of this repo is public, so only a fixed set of summary lines is
+# printed: "result:" and "push:" with pass, fail or unknown, and the counts "actions:", "login-actions:",
+# "agent-routes:", "server-routes:" and "missed:". Everything else the script writes goes to a file that is uploaded
+# encrypted. Never add a pull_request trigger: a fork PR could change this file and print the checkout.
+#
+# What the script gets: MODE; CHANNEL (empty: install SERVER_BIN, built here from the ref); TEST_REPO and TEST_REPO_TOKEN
+# (a throwaway repository and a token for it alone); OUT (a directory). It writes $OUT/summary.txt and any detail files
+# beside it, and exits non-zero when a reading failed or is unknown.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref with the script, and to build from (a branch, tag or sha of termenbox-source)
+        default: develop
+      mode:
+        description: Install mode the script runs (a word it knows)
+        default: host-user
+      release:
+        description: Install a published release instead of building the ref
+        type: choice
+        options: ['none', 'beta', 'stable', 'nightly']
+        default: 'none'
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check the mode
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in ''|*[!a-z0-9-]*) echo "the mode is one word of a-z, 0-9 and -"; exit 1 ;; esac
+      - id: rt-src
+        name: Token for the next step (contents)
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read"}'
+      - name: Check out the ref
+        env:
+          TOKEN: ${{ steps.rt-src.outputs.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set +x
+          git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
+          git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
+          sha=$(git -C src rev-parse --verify --quiet --end-of-options "origin/$REF^{commit}" || git -C src rev-parse --verify --quiet --end-of-options "$REF^{commit}") || { echo "no such ref"; exit 1; }
+          git -C src checkout --quiet --detach "$sha" >/dev/null 2>&1 || { echo "checkout failed"; exit 1; }
+          test -f src/scripts/install-protection-drive.sh || { echo "this ref has no install script to run"; exit 1; }
+          echo "checked out $(printf '%.8s' "$sha")"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        if: inputs.release == 'none'
+        with:
+          version: 9
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - name: Build the server (output withheld)
+        id: build
+        if: inputs.release == 'none'
+        run: |
+          set +e
+          (cd src && timeout -k 30s 10m pnpm install --frozen-lockfile && (cd packages/client && timeout -k 30s 10m pnpm run build) && timeout -k 30s 30m cargo build --release -p termenbox-server) > build.log 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+      - name: Install and probe (summary only)
+        id: drive
+        if: inputs.release != 'none' || steps.build.outputs.exit == '0'
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE: ${{ inputs.release }}
+          TEST_REPO: termenbox/install-protection-test
+          TEST_REPO_TOKEN: ${{ secrets.INSTALL_TEST_REPO_TOKEN }}
+        run: |
+          set +e
+          CHANNEL= SERVER_BIN=
+          if [ "$RELEASE" = none ]; then SERVER_BIN="$PWD/src/target/release/termenbox-server"; else CHANNEL="$RELEASE"; fi
+          export CHANNEL SERVER_BIN OUT="$PWD/out"
+          mkdir -p "$OUT"
+          env -u GITHUB_STEP_SUMMARY -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH timeout -k 30s 25m bash src/scripts/install-protection-drive.sh > drive.log 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          if [ -f "$OUT/summary.txt" ]; then
+            grep -E '^((result|push): (pass|fail|unknown)|(actions|login-actions|agent-routes|server-routes|missed): [0-9]{1,4})$' "$OUT/summary.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "the script wrote no summary"
+          fi
+      - name: Encrypt logs
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          rm -f all.log.enc
+          test -n "$LOG_KEY" || { echo "LOG_KEY is not set; logs are not uploaded"; exit 1; }
+          touch build.log drive.log
+          mkdir -p out
+          { cat build.log drive.log; sudo find out -type f -print | sort | while IFS= read -r f; do printf '\n=== %s\n' "$f"; sudo cat "$f"; done; } > all.log 2>&1
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || rm -f all.log.enc
+          rm -f build.log drive.log all.log
+          sudo rm -rf out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: install-protection-log-encrypted
+          path: all.log.enc
+          retention-days: 7
+      - name: Result
+        env:
+          DRIVE: ${{ steps.drive.outputs.exit }}
+        run: test "$DRIVE" = 0
