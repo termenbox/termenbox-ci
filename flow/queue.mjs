@@ -18,32 +18,45 @@ const KEY = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:[A-Za-z0-9_-]{1,40}:\\d
 const ASK = new RegExp(`^<!-- flow:ask key=(${KEY}) -->`);
 const CARD = new RegExp(`<!-- card key=(${KEY}) raised=(\\S+) due=(\\S+) -->\\n([\\s\\S]*?)\\n<!-- /card -->`, 'g');
 
+// removed until none is left: one pass can join the pieces around a marker into a new one
+const unmarked = (s) => { const t = s.replace(/<!--|-->/g, ''); return t === s ? s : unmarked(t); };
 // text from a request can neither ping anyone nor look like a marker or a box of the flow's own
-const clean = (s, max) => s.replace(/<!--|-->/g, '').replace(/@/g, '@\u200b').replace(/^\s*\[[ xX]\]\s*/, '').replace(/\s+/g, ' ').trim().slice(0, max);
+const clean = (s, max) => unmarked(s).replace(/@/g, '@\u200b').replace(/^\s*\[[ xX]\]\s*/, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 /** A queued choice, or null. */
 export function requestOf(comment, cfg) {
   const key = ASK.exec(comment.body)?.[1];
-  if (!key || comment.minimized || ![cfg.agent_app, cfg.owner_login].includes(comment.author)) return null;
+  const known = (login) => [cfg.agent_app, cfg.owner_login].includes(login);
+  if (!key || comment.minimized || !known(comment.author) || (comment.editedAt !== null && !known(comment.editor))) return null;
   const lines = comment.body.split('\n').slice(1);
   const options = lines.filter((l) => l.startsWith('- ')).map((l) => clean(l.slice(2), 200)).filter(Boolean);
   const question = clean(lines.filter((l) => !l.startsWith('- ')).join(' '), 600);
   return question && options.length > 1 && options.length <= 8 ? { key, question, options } : null;
 }
 
+const cardsOf = (body) => [...body.matchAll(CARD)].map(([, key, raised, due, inner]) => ({ key, raised, due, marks: inner.split('\n').filter((l) => /^- \[[ xX]\] /.test(l)).map((l) => (l[3] === ' ' ? ' ' : 'x')).join('') }));
+
+/** The box a card had ticked at its deadline, if whoever last changed its boxes is known and is not the agent app. */
+function pickOf({ key, due, marks }, versions, cfg) {
+  let state = ' '.repeat(marks.length);
+  let by = null;
+  for (const v of versions) {
+    if (Date.parse(v.at) > Date.parse(due)) break;
+    const next = cardsOf(v.body).find((c) => c.key === key)?.marks;
+    if (next !== undefined && next !== state) [state, by] = [next, v.editor];
+  }
+  const ticked = [...state].flatMap((m, i) => (m === 'x' ? [i] : []));
+  return ticked.length === 1 && by !== null && by !== cfg.agent_app ? ticked[0] : null;
+}
+
 /**
- * The decision cards of the flow's comments, `{ key, raised, due, picked }`. A tick counts only in a comment that is not
- * minimised and was last edited by someone known who is not the agent app; two ticks on one card count as none.
+ * The decision cards of the flow's comments, `{ key, raised, due, picked }`. The comment's edit history says who set each
+ * card's boxes and when: a change after the deadline, or in another card, does not touch a pick. A minimised comment, or a
+ * history that cannot be read whole (`edits` null), picks nothing; two ticks on one card count as none.
  */
 export function decisions(comments, cfg) {
-  return comments.filter((c) => c.author === cfg.status_app && c.body.startsWith('<!-- flow:cards ')).flatMap((c) => {
-    const trusted = !c.minimized && c.editedAt !== null && c.editor !== null && c.editor !== cfg.agent_app;
-    return [...c.body.matchAll(CARD)].map(([, key, raised, due, inner]) => {
-      const boxes = inner.split('\n').filter((l) => /^- \[[ xX]\] /.test(l));
-      const ticked = boxes.flatMap((l, i) => (l[3] === ' ' ? [] : [i]));
-      return { key, raised, due, picked: trusted && ticked.length === 1 && c.editedAt <= due ? ticked[0] : null };
-    });
-  });
+  return comments.filter((c) => c.author === cfg.status_app && c.body.startsWith('<!-- flow:cards ')).flatMap((c) =>
+    cardsOf(c.body).map((card) => ({ key: card.key, raised: card.raised, due: card.due, picked: c.minimized ? null : pickOf(card, c.edits ?? [], cfg) })));
 }
 
 /** Minutes in the last 24 hours during which the newest finished `ci` status of `develop` was not a success. */
@@ -92,8 +105,10 @@ const list = (items) => items.join(', ') || 'none';
 const refs = (prs) => list(prs.map((p) => `#${p.number}`));
 const stateOf = (p) => p.flow.split(' ')[0];
 
-async function digest({ api, cfg, now, ready, queue }) {
-  const since = new Date(now.getTime() - 24 * HOUR).toISOString();
+// what happened is listed from where the digest before ended, so a late or early run drops and repeats nothing
+async function digest({ api, cfg, now, ready, queue, previous }) {
+  const dayAgo = new Date(now.getTime() - 24 * HOUR).toISOString();
+  const since = /^<!-- to=(\S+) -->$/m.exec(previous?.body ?? '')?.[1] ?? dayAgo;
   const merged = await api.merged(since);
   const areas = new Map();
   for (const p of merged) areas.set(areaOf(p.files), (areas.get(areaOf(p.files)) ?? 0) + 1);
@@ -103,15 +118,16 @@ async function digest({ api, cfg, now, ready, queue }) {
   const defaulted = decisions(queue, cfg).filter((d) => d.picked === null && d.due > since && d.due <= now.toISOString());
   return [
     `<!-- flow:digest day=${now.toISOString().slice(0, 10)} -->`,
+    `<!-- to=${now.toISOString()} -->`,
     '### The last 24 hours',
     `- Landed: ${merged.length}${merged.length ? ` (${list([...areas].sort().map(([a, n]) => `${a} ${n}`))}): ${refs(merged)}` : ''}`,
     `- Reverted: ${reverted.length}${reverted.length ? ` (${refs(reverted)})` : ''}`,
-    `- Red minutes on develop: ${redMinutes(await api.developCi(since), now)}`,
+    `- Red minutes on develop: ${redMinutes(await api.developCi(dayAgo), now)}`,
     `- Stop rate of open ready pull requests: ${stopped.length} of ${ready.length}`,
     // needs:review waits for the flow, not for an agent
     `- Waiting on an agent: ${refs(ready.filter((p) => p.flow.startsWith('needs:') && stateOf(p) !== 'needs:review'))}`,
     `- Unattended fix starts: ${ledger ? `${ledger.starts} (${ledger.tokens} tokens)` : 'not read'}`,
-    `- Reviewer runs: ${await api.reviewRuns(since)} of ${cfg.reviewer.cap_24h}`,
+    `- Reviewer runs: ${await api.reviewRuns(dayAgo)} of ${cfg.reviewer.cap_24h}`,
     `- Hard stops open: ${refs(stopped)}`,
     `- Decisions defaulted: ${list(defaulted.map((d) => d.key))}`,
   ].join('\n');
@@ -189,8 +205,9 @@ export async function sync({ api, cfg, now }) {
 
   if (daily) {
     const report = await api.issue('process-report', 'Process report', 'Written by the ready flow: one digest a day.');
-    if (!(await api.comments(report)).some((c) => c.author === cfg.status_app && c.body.startsWith(`<!-- flow:digest day=${day} -->`))) {
-      await api.comment(report, await digest({ api, cfg, now, ready, queue }));
+    const digests = (await api.comments(report)).filter((c) => c.author === cfg.status_app && c.body.startsWith('<!-- flow:digest '));
+    if (!digests.some((c) => c.body.startsWith(`<!-- flow:digest day=${day} -->`))) {
+      await api.comment(report, await digest({ api, cfg, now, ready, queue, previous: digests.at(-1) }));
       wrote.digest = 1;
     }
   }

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { queueApi } from './queue-api.mjs';
-import { ledgerReader, redMinutes, spend, sync } from './queue.mjs';
+import { decisions, ledgerReader, redMinutes, requestOf, spend, sync } from './queue.mjs';
 
 const CFG = { owner_login: 'owner', agent_app: 'agent[bot]', status_app: 'reporter[bot]', reviewer: { cap_24h: 20 } };
 const SESSION = '123e4567-e89b-42d3-a456-426614174000';
@@ -19,7 +19,7 @@ function world({ prs = [], merged = [], ci = [], reviews = 0, ledger = null } = 
   const writes = [];
   let id = 0;
   const comment = (label, body, over = {}) => {
-    const c = { id: ++id, author: CFG.status_app, body, createdAt: NOW.toISOString(), minimized: false, editedAt: null, editor: null, ...over };
+    const c = { id: ++id, author: CFG.status_app, body, createdAt: NOW.toISOString(), minimized: false, editedAt: null, editor: null, edits: [], ...over };
     issues[label].comments.push(c);
     return c;
   };
@@ -114,18 +114,63 @@ test('a digest says so when the ledger could not be read', async () => {
   assert.ok(bodies(w, 'process-report', '<!-- flow:digest ')[0].includes('\n- Unattended fix starts: not read'));
 });
 
-test('a tick counts only from an unminimised flow comment whose last editor is not the agent app', async () => {
-  const past = (n, over) => {
-    const body = `<!-- flow:cards day=2026-12-27 -->\n<!-- card key=${SESSION}:q-${n}:0 raised=${hours(-30)} due=${hours(-6)} -->\nq\n- [ ] a (recommended)\n- [x] b\n<!-- /card -->`;
-    return [body, { editedAt: hours(-10), editor: 'owner', createdAt: hours(-30), ...over }];
-  };
-  const w = world();
-  await w.api.issue('owner-queue', 'Owner queue', '');
-  w.comment('owner-queue', ...past(1, {}));
-  w.comment('owner-queue', ...past(2, { editor: CFG.agent_app }));
-  w.comment('owner-queue', ...past(3, { minimized: true }));
+// a batch of one card per entry, each `[n, due, marks]`; an edit is that body after `editor` set the marks
+const batchOf = (cards) => `<!-- flow:cards day=2026-12-27 -->\n${cards.map(([n, due, marks]) => `<!-- card key=${SESSION}:q-${n}:0 raised=${hours(-30)} due=${due} -->\nq\n- [${marks[0]}] a (recommended)\n- [${marks[1]}] b\n<!-- /card -->`).join('\n\n')}`;
+const edit = (at, editor, cards) => ({ at: hours(at), editor, body: batchOf(cards) });
+const flowComment = (edits, cards, over = {}) => ({ author: CFG.status_app, body: batchOf(cards), createdAt: hours(-30), minimized: false, edits, ...over });
+const picks = (...comments) => decisions(comments, CFG).map((d) => d.picked);
+const DUE = hours(-6);
+const off = [[1, DUE, '  ']];
+const on = [[1, DUE, ' x']];
+const made = edit(-30, CFG.status_app, off);
+
+test('a tick counts only from an unminimised flow comment, set on time by someone known who is not the agent app', () => {
+  assert.deepEqual(picks(flowComment([made, edit(-10, 'owner', on)], on)), [1]);
+  assert.deepEqual(picks(flowComment([made, edit(-10, CFG.agent_app, on)], on)), [null]);
+  assert.deepEqual(picks(flowComment([made, edit(-10, null, on)], on)), [null], 'an unknown editor');
+  assert.deepEqual(picks(flowComment([made, edit(-10, 'owner', on)], on, { minimized: true })), [null]);
+  assert.deepEqual(picks(flowComment([], on)), [null], 'no history');
+  assert.deepEqual(picks(flowComment(null, on)), [null], 'a history that cannot be read whole');
+  assert.deepEqual(picks(flowComment([made, edit(-5, 'owner', on)], on)), [null], 'late');
+  const both = [[1, DUE, 'xx']];
+  assert.deepEqual(picks(flowComment([made, edit(-10, 'owner', both)], both)), [null], 'two ticks');
+  assert.deepEqual(picks(flowComment([made, edit(-10, 'owner', on)], on, { author: 'stranger' })), [], 'not a card of the flow');
+});
+
+test('a box belongs to who last changed it, and an edit elsewhere in the batch neither lends nor takes a tick', () => {
+  const two = (a, b) => [[1, DUE, a], [2, hours(6), b]];
+  const start = edit(-30, CFG.status_app, two('  ', '  '));
+  assert.deepEqual(picks(flowComment([start, edit(-10, CFG.agent_app, two(' x', '  ')), edit(-9, 'owner', two(' x', ' x'))], two(' x', ' x'))), [null, 1]);
+  assert.deepEqual(picks(flowComment([start, edit(-10, 'owner', two(' x', '  ')), edit(-1, 'owner', two(' x', ' x'))], two(' x', ' x'))), [1, 1]);
+  assert.deepEqual(picks(flowComment([start, edit(-10, 'owner', two(' x', '  ')), edit(-1, CFG.agent_app, two(' x', ' x'))], two(' x', ' x'))), [1, null]);
+  assert.deepEqual(picks(flowComment([start, edit(-10, 'owner', two(' x', '  ')), edit(-1, 'owner', two('x ', '  '))], two('x ', '  '))), [1, null], 'a change after the deadline');
+});
+
+test('a queued choice is refused when minimised or edited by another writer, and cannot rebuild a marker', () => {
+  const ask = (over, text) => requestOf({ body: request(1, text), author: CFG.agent_app, minimized: false, editedAt: null, editor: null, ...over }, CFG);
+  assert.ok(ask({}));
+  assert.ok(ask({ editedAt: hours(-1), editor: 'owner' }));
+  assert.equal(ask({ minimized: true }), null);
+  assert.equal(ask({ editedAt: hours(-1), editor: 'stranger' }), null);
+  assert.equal(ask({ editedAt: hours(-1), editor: null }), null);
+  assert.doesNotMatch(ask({}, 'a <!<!---- /card ---->> b').question, /<!--|-->/);
+});
+
+test('a flow status of another creator is not read', async () => {
+  const w = world({ prs: [{ number: 7, flow: 'stop:edge' }] });
+  w.api.statuses = async () => [{ context: 'flow', creator: { login: 'stranger' }, description: 'stop:edge' }];
   await w.run();
-  assert.ok(bodies(w, 'process-report', '<!-- flow:digest ')[0].includes(`\n- Decisions defaulted: ${SESSION}:q-2:0, ${SESSION}:q-3:0`));
+  assert.equal(bodies(w, 'owner-queue', '<!-- flow:stop ').length, 0);
+});
+
+test('a digest lists what happened since the one before it', async () => {
+  const w = world();
+  const since = [];
+  w.api.merged = async (s) => { since.push(s); return []; };
+  await w.run();
+  await w.run(new Date('2026-12-29T07:00:00.000Z'));
+  await w.run(new Date('2026-12-31T06:00:00.000Z'));
+  assert.deepEqual(since, [hours(-24), NOW.toISOString(), '2026-12-29T07:00:00.000Z']);
 });
 
 test('red time runs from a red run to the next green one, inside the day', () => {
@@ -150,15 +195,22 @@ test('the source is read with a bot marked as a bot, and written with the right 
   const fetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     calls.push([init.method, url.replace('https://api.github.com', ''), init.body ? JSON.parse(init.body) : null]);
+    const version = (editedAt, diff, over = {}) => ({ editedAt, diff, deletedAt: null, editor: { __typename: 'User', login: 'agent' }, ...over });
     const node = { databaseId: 5, body: 'b', createdAt: 'c', isMinimized: false, lastEditedAt: 'e', author: { __typename: 'Bot', login: 'reporter' }, editor: { __typename: 'User', login: 'agent' } };
-    return { ok: true, json: async () => (url.endsWith('/graphql') ? { data: { repository: { issue: { comments: { nodes: [node], pageInfo: { hasNextPage: false } } } } } } : []) };
+    const history = (nodes, hasNextPage = false) => ({ ...node, userContentEdits: { pageInfo: { hasNextPage }, nodes } });
+    const nodes = [history([version('e', 'b'), version('c', 'a\r\n')]), history([version('e', 'b')], true), history([version('e', '', { deletedAt: 'd' })]), history([version('e', null)])];
+    return { ok: true, json: async () => (url.endsWith('/graphql') ? { data: { repository: { issue: { comments: { nodes, pageInfo: { hasNextPage: false } } } } } } : []) };
   };
   try {
     const api = queueApi('t', 't');
-    assert.deepEqual(await api.comments({ number: 2 }), [{ id: 5, body: 'b', createdAt: 'c', minimized: false, editedAt: 'e', author: 'reporter[bot]', editor: 'agent' }]);
+    const got = await api.comments({ number: 2 });
+    assert.deepEqual(got[0], { id: 5, body: 'b', createdAt: 'c', minimized: false, editedAt: 'e', author: 'reporter[bot]', editor: 'agent', edits: [{ at: 'c', editor: 'agent', body: 'a\n' }, { at: 'e', editor: 'agent', body: 'b' }] });
+    assert.deepEqual(got.slice(1).map((c) => c.edits), [null, null, null]);
     await api.edit(5, 'new');
     await api.retitle({ number: 2 }, 't2');
     assert.deepEqual(calls.slice(1).map((c) => c.slice(0, 2)), [['PATCH', '/repos/termenbox/termenbox-source/issues/comments/5'], ['PATCH', '/repos/termenbox/termenbox-source/issues/2']]);
+    await api.issue('owner-queue', 't', 'b').catch(() => {});
+    assert.ok(calls.some(([, url]) => url.includes('labels=owner-queue') && url.includes('sort=created&direction=asc')), 'the oldest open issue of a label');
   } finally {
     globalThis.fetch = fetch;
   }

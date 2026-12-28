@@ -6,10 +6,17 @@ const SOURCE = `${API}/repos/termenbox/termenbox-source`;
 const CI = `${API}/repos/termenbox/termenbox-ci`;
 const COMMENTS = `query($number: Int!, $after: String) { repository(owner: "termenbox", name: "termenbox-source") { issue(number: $number) {
   comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
-    nodes { databaseId body createdAt isMinimized lastEditedAt author { __typename login } editor { __typename login } } } } } }`;
+    nodes { databaseId body createdAt isMinimized lastEditedAt author { __typename login } editor { __typename login }
+      userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editedAt deletedAt diff editor { __typename login } } } } } } } }`;
 
 // GraphQL names an app without the `[bot]` that the config and REST have; only a bot gets it, so no user can pass as one
 const login = (a) => (a ? `${a.login}${a.__typename === 'Bot' ? '[bot]' : ''}` : null);
+
+// `diff` is the whole body of a revision, newest first. Null when a revision is missing: it could not be said who did what
+function editsOf(history) {
+  if (!history || history.pageInfo.hasNextPage || history.nodes.some((e) => e.deletedAt || e.diff === null)) return null;
+  return history.nodes.map((e) => ({ at: e.editedAt, editor: login(e.editor), body: e.diff.replace(/\r\n/g, '\n') })).reverse();
+}
 
 export function queueApi(token, ciToken) {
   const get = (path) => call(token, `${SOURCE}${path}`);
@@ -18,8 +25,8 @@ export function queueApi(token, ciToken) {
     pulls,
     statuses,
     config: async () => JSON.parse(Buffer.from((await get('/contents/.github/process.json?ref=develop')).content, 'base64').toString('utf8')),
-    /** The open issue of a label, made with its body the first time. */
-    issue: async (label, title, body) => (await get(`/issues?labels=${label}&state=open&per_page=1`))[0] ?? call(token, `${SOURCE}/issues`, { title, body, labels: [label] }),
+    /** The oldest open issue of a label, made with its body the first time. */
+    issue: async (label, title, body) => (await get(`/issues?labels=${label}&state=open&sort=created&direction=asc&per_page=1`))[0] ?? call(token, `${SOURCE}/issues`, { title, body, labels: [label] }),
     async comments({ number }) {
       const out = [];
       let after = null;
@@ -27,7 +34,7 @@ export function queueApi(token, ciToken) {
         const answer = await call(token, `${API}/graphql`, { query: COMMENTS, variables: { number, after } });
         if (answer.errors) throw new Error('api: graphql');
         const { nodes, pageInfo } = answer.data.repository.issue.comments;
-        out.push(...nodes.map((n) => ({ id: n.databaseId, body: n.body.replace(/\r\n/g, '\n'), createdAt: n.createdAt, minimized: n.isMinimized, editedAt: n.lastEditedAt, author: login(n.author), editor: login(n.editor) })));
+        out.push(...nodes.map((n) => ({ id: n.databaseId, body: n.body.replace(/\r\n/g, '\n'), createdAt: n.createdAt, minimized: n.isMinimized, editedAt: n.lastEditedAt, author: login(n.author), editor: login(n.editor), edits: editsOf(n.userContentEdits) })));
         if (!pageInfo.hasNextPage) return out;
         after = pageInfo.endCursor;
       }
