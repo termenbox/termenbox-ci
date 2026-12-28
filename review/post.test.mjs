@@ -274,6 +274,45 @@ test('a confirmation is kept from any referee, so no later one can refute the fi
   assert.deepEqual(state(stored.issues[0]).open.map((f) => [f.id, f.mark]), [[id, 'confirmed']]);
 });
 
+// the same rule for the other kinds of finding, for two answers to one id, and for a lowered severity
+test('missing, removed-code and security findings, double answers and a lower severity close nothing they may not', () => {
+  const id = `${head}-x`;
+  const cite = { file: 'a.js', line: 2 };
+  const intent = 'it must count';
+  const kinds = {
+    'missing behaviour': { record: { file: undefined, line: undefined, failure: undefined, missing: 'no count', intent }, closes: ['fixed', 'refuted'] },
+    'removed code': { record: { base: true }, closes: ['refuted'] },
+    security: { record: { security: true }, closes: [] },
+    plain: { record: {}, closes: ['refuted'] },
+  };
+  const answers = {
+    fixed: [{ id, mark: 'fixed', cite }],
+    refuted: [{ id, mark: 'refuted', cite }],
+    'fixed and refuted': [{ id, mark: 'fixed', cite }, { id, mark: 'refuted', cite }],
+    'refuted twice': [{ id, mark: 'refuted', cite }, { id, mark: 'refuted', cite }],
+    'a nit now': [{ id, mark: 'confirmed', severity: 'nit', security: false, cite }],
+  };
+  const tip = commit('one\nchanged\nthree\nfour\n'); // a later head with the cited code untouched
+  const wrong = [];
+  for (const [kind, { record, closes }] of Object.entries(kinds)) {
+    const stored = run({ finder: finder({ intentText: intent, findings: [finding(record)] }), referee: referee([{ id, mark: 'unsure', cite }]) }).store;
+    assert.equal(state(stored.issues[0]).open.length, 1, kind);
+    for (const storeRead of [true, false]) {
+      for (const ok of [true, false]) {
+        for (const [name, answer] of Object.entries(answers)) {
+          const store = fakeRepo();
+          store.issues.push(structuredClone(stored.issues[0]));
+          run({ finder: finder({ head: tip }), referee: referee(answer, { head: tip, storeRead, seats: [{ seat: 'referee', ok }] }) }, store);
+          const kept = state(store.issues[0]).open.find((f) => f.id === id);
+          const may = storeRead && ok && closes.includes(name);
+          if (!kept !== may || (kept && kept.severity !== 'important')) wrong.push(`${kind}, storeRead ${storeRead}, seat ok ${ok}, ${name}: ${kept ? kept.severity : 'closed'}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
 const jobText = (name) => workflow.split(new RegExp(`^  ${name}:$`, 'm'))[1]?.split(/^ {2}\S/m)[0] ?? '';
 const permissions = (name) => /^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(jobText(name))?.[1].trim().split(/\n\s*/);
