@@ -45,6 +45,7 @@
         "CLOUDFLARE_WORKERS_TOKEN",
         "DISPATCHER_APP_ID",
         "DISPATCHER_APP_KEY",
+        "INSTALL_TEST_REPO_TOKEN",
         "LOG_KEY",
         "LOG_OPEN_KEY",
         "REPORTER_APP_ID",
