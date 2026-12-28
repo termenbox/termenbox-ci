@@ -164,6 +164,21 @@ test('a passing run prints nothing of the change, and both records are written',
   assert.match(seen.at(-1).messages[2].content[0].content, /PRIVATE_LINE/);
 });
 
+test('the referee is shown the stored open findings, and the record says when they could not be read', async () => {
+  const old = { id: 'old-1', severity: 'important', security: false, file: 'src/secret-name.js', line: 1, failure: 'STORED-WORDS', valid: true };
+  for (const [stored, storeRead] of [[{ pr: 7, open: [old] }, true], [{ pr: 7, open: null }, false], [{ pr: 8, open: [] }, false], [undefined, false]]) {
+    const env = job(demo());
+    const seen = [];
+    const io = { say: () => {}, makeClient: async () => client({ severity: 'nit', security: false }, seen) };
+    assert.equal(await main('finder', env, io), 0);
+    if (stored) writeFileSync(join(env.REVIEW_OUT, 'stored.json'), JSON.stringify(stored));
+    assert.equal(await main('referee', env, io), 0);
+    assert.equal(record(env, 'referee').storeRead, storeRead);
+    assert.equal(seen.at(-1).messages[0].content.includes('STORED-WORDS'), storeRead);
+    assert.equal(seen[0].messages[0].content.includes('STORED-WORDS'), false);
+  }
+});
+
 test('a failing run prints nothing of the change or of the error', async () => {
   const env = job(demo());
   const log = [];
@@ -238,13 +253,14 @@ test('a changed file name that is not UTF-8 refuses the run instead of counting 
 
 const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
 
-// the posting job holds other secrets and a write; post.test.mjs covers it
-const reviewJob = workflow.split(/^ {2}post:$/m)[0];
+// the other jobs hold the review repo's key; post.test.mjs covers them
+const reviewJob = workflow.split(/^ {2}review:$/m)[1].split(/^ {2}\S/m)[0];
 
 test('the review job names no secret but the model key, the log key and the review app, and asks for no write', () => {
   const named = new Set([...reviewJob.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]));
   assert.deepEqual([...named].sort(), ['LOG_KEY', 'REVIEW_APP_ID', 'REVIEW_APP_KEY', 'REVIEW_MODEL_KEY']);
   assert.doesNotMatch(reviewJob, /"write"|: write$/m);
+  assert.deepEqual(/^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(reviewJob)[1].trim().split(/\n\s*/), ['contents: read', 'actions: read']);
 });
 
 test('reviews run one at a time, so starts side by side cannot pass the cap', () => {

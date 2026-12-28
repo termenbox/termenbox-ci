@@ -102,6 +102,15 @@ export async function refereeStage({ finder, pr, gitDir, work, client, key, stor
   return { ...record, answers: value.answers, items: value.items, leaked, seats: [{ ...seat, ok: true }] };
 }
 
+/** The open findings of earlier heads as the job before wrote them; `storeRead` false when they are not all there. */
+function storedFindings(path, pr) {
+  try {
+    const s = JSON.parse(readFileSync(path, 'utf8'));
+    if (s.pr === pr && Array.isArray(s.open) && s.open.every((f) => typeof f?.id === 'string')) return { stored: s.open, storeRead: true };
+  } catch { /* none to show */ }
+  return { stored: [], storeRead: false };
+}
+
 /** One stage from the job's environment; returns the exit code. `makeClient` is replaced in tests. */
 export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now() } = {}) {
   let work;
@@ -120,7 +129,8 @@ export async function main(stage, env = process.env, { makeClient = createClient
       const finder = json(join(out, 'finder.json'));
       if (finder.skipped) { say('review: skipped'); return 0; }
       if (!finder.findings) { say('review: failed'); return 1; }
-      record = await refereeStage({ ...common, finder, client: await makeClient() });
+      const { stored, storeRead } = storedFindings(join(out, 'stored.json'), common.pr.number);
+      record = { ...(await refereeStage({ ...common, finder, stored, client: await makeClient() })), storeRead };
       record.seats.push(...finder.seats.filter((s) => !s.ok).map(({ seat, ok, why }) => ({ seat, ok, why })));
     } else {
       say('review: failed');

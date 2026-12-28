@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 
-import { main } from './post.mjs';
+import { main, openStore } from './post.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'post-test-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -21,7 +21,7 @@ const head = commit('one\nchanged\nthree\n');
 const SECRET = 'WORDS-OF-A-FINDING';
 const finding = (more = {}) => ({ id: `${head}-x`, severity: 'important', security: false, file: 'a.js', line: 2, failure: SECRET, ...more });
 const finder = (more = {}) => ({ pr: 7, head, base, changed: ['a.js'], passes: 1, asked: [], seats: [{ seat: 'finder', ok: true, covered: ['a.js'] }], findings: [], leaked: false, ...more });
-const referee = (answers = [], more = {}) => ({ head, answers, items: [], leaked: false, seats: [{ seat: 'referee', ok: true }], ...more });
+const referee = (answers = [], more = {}) => ({ head, answers, items: [], leaked: false, storeRead: true, seats: [{ seat: 'referee', ok: true }], ...more });
 const confirmed = { id: `${head}-x`, mark: 'confirmed', cite: { file: 'a.js', line: 2 } };
 
 /** The review repo as far as the job uses it. */
@@ -32,13 +32,18 @@ function fakeRepo({ fail = () => false } = {}) {
     calls.push({ method, path, body });
     if (fail(method, path)) throw new Error(`boom ${SECRET}`);
     const [, number, sub] = /\/issues(?:\/(\d+))?(?:\/(\w+))?/.exec(path);
-    if (method === 'GET') return /[?&]page=1$/.test(path) ? structuredClone(issues) : [];
+    if (method === 'GET') {
+      const q = new URL(path, 'http://x').searchParams;
+      const fits = (i) => i.labels.some((l) => l.name === q.get('labels')) && (q.get('state') === 'all' || i.state === q.get('state'));
+      return q.get('page') === '1' ? structuredClone(issues.filter(fits)) : [];
+    }
     if (!number) {
-      issues.push({ number: issues.length + 1, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })), comments: [] });
+      issues.push({ number: issues.length + 1, title: body.title, body: body.body, state: 'open', labels: body.labels.map((name) => ({ name })), comments: [] });
       return structuredClone(issues.at(-1));
     }
     const issue = issues[number - 1];
-    if (sub === 'comments') issue.comments.push(body.body);
+    if (method === 'DELETE') issue.labels = issue.labels.filter((l) => !path.endsWith(`/${l.name}`));
+    else if (sub === 'comments') issue.comments.push(body.body);
     else if (sub === 'labels') issue.labels.push(...body.labels.map((name) => ({ name })));
     else issue.body = body.body;
     return {};
@@ -82,19 +87,24 @@ test('a security finding raises one card, also over a retry', () => {
 
 test('the referee record is missing: the finding stays open and the security card is raised', () => {
   const { code, store } = run({ finder: finder({ findings: [finding({ security: true })] }) });
-  assert.equal(code, 0);
+  assert.equal(code, 1);
   assert.equal(state(store.issues[0]).open.length, 1);
   assert.equal(cards(store).length, 1);
 });
 
-test('no record at all: stored findings stay open and nothing else is written', () => {
+test('no record at all: stored findings stay open, no verdict is recorded and the job fails', () => {
   const { store } = run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) });
   const before = state(store.issues[0]).open;
-  const next = run({}, store);
-  assert.equal(next.code, 0);
+  assert.equal(run({}, store).code, 1);
   assert.deepEqual(state(store.issues[0]).open, before);
-  assert.equal(state(store.issues[0]).last.verdict, 'block');
-  assert.deepEqual(run({}).store.issues, []);
+  assert.equal(state(store.issues[0]).last.verdict, 'no-verdict');
+  const fresh = run({});
+  assert.deepEqual([fresh.code, state(fresh.store.issues[0]).last.verdict], [1, 'no-verdict']);
+});
+
+test('a clean finder with no referee record is not done', () => {
+  const { code, store } = run({ finder: finder() });
+  assert.deepEqual([code, state(store.issues[0]).last.verdict], [1, 'no-verdict']);
 });
 
 test('a clean review writes nothing', () => {
@@ -116,20 +126,88 @@ test('a damaged store is not overwritten; the findings and the card are still de
   assert.ok(store.issues[1].body.includes(SECRET));
 });
 
-test('a store that cannot be listed still delivers, a failed write fails the job quietly', () => {
-  const listing = run({ finder: finder({ findings: [finding({ security: true })] }) }, fakeRepo({ fail: (m) => m === 'GET' }));
-  assert.match(listing.store.issues[0].title, /^Security card/);
-  const writing = run({ finder: finder({ findings: [finding()] }) }, fakeRepo({ fail: (m) => m !== 'GET' }));
-  assert.equal(writing.code, 1);
+const clean = { finder: finder(), referee: referee() };
+const later = (store) => {
+  const before = store.issues.map((i) => i.body);
+  const { code } = run(clean, store);
+  assert.deepEqual([code, store.issues.map((i) => i.body)], [1, before], 'no verdict: nothing is rewritten and the job fails');
+};
+
+test('findings delivered past a store that could not be listed keep later heads without a verdict', () => {
+  let down = true;
+  const store = fakeRepo({ fail: (m) => down && m === 'GET' });
+  run({ finder: finder({ findings: [finding({ security: true })] }) }, store);
+  assert.match(store.issues[0].title, /^Security card/);
+  down = false;
+  later(store);
 });
 
-test('findings too large for the store mark it damaged and are delivered in parts', () => {
-  const { code, store } = run({ finder: finder({ findings: [finding({ failure: SECRET.repeat(8000) })] }) });
-  assert.equal(code, 1);
-  assert.ok(store.issues[0].labels.some((l) => l.name === 'review-overflow'));
+test('a failed write of the store keeps later heads without a verdict, also when nothing else can be written', () => {
+  for (const broken of [(m) => m === 'PATCH', (m, path) => m === 'PATCH' || (m === 'POST' && path.endsWith('/issues'))]) {
+    let down = false;
+    const store = fakeRepo({ fail: (m, path) => down && broken(m, path) });
+    run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) }, store);
+    down = true;
+    assert.equal(run({ finder: finder({ findings: [finding({ id: `${head}-y`, failure: 'other' })] }), referee: referee() }, store).code, 1);
+    down = false;
+    // the owner closing what was delivered does not make the store whole again
+    for (const i of store.issues.slice(1)) i.state = 'closed';
+    later(store);
+  }
+});
+
+const big = () => ({ finder: finder({ findings: [finding({ id: `${head}-y`, failure: SECRET.repeat(8000) })] }), referee: referee() });
+
+test('findings too large for the store mark it incomplete and are delivered in parts', () => {
+  const { store } = run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) });
+  assert.equal(run(big(), store).code, 1);
   assert.ok(store.issues[1].comments.length >= 1);
-  const again = run({ finder: finder(), referee: referee() }, store);
-  assert.equal(again.store.issues[0].body, store.issues[0].body);
+  store.issues[1].state = 'closed';
+  later(store);
+});
+
+test('a failed mark on an overflowing store still keeps later heads without a verdict', () => {
+  let down = false;
+  const store = fakeRepo({ fail: (m, path) => down && path.endsWith('/labels') });
+  run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) }, store);
+  down = true;
+  assert.equal(run(big(), store).code, 1);
+  down = false;
+  later(store);
+});
+
+test('a referee that was not shown the stored findings gives no verdict', () => {
+  const { code, store } = run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed], { storeRead: false }) });
+  assert.deepEqual([code, state(store.issues[0]).last.verdict, state(store.issues[0]).open.length], [1, 'no-verdict', 1]);
+});
+
+test('the stored findings are written out for the review job, and a store that cannot be read says so', () => {
+  const { store } = run({ finder: finder({ findings: [finding()] }), referee: referee([confirmed]) });
+  const read = (s) => {
+    const out = join(root, `out-${n++}`);
+    const said = [];
+    const code = openStore({ REVIEW_PR: '7', REVIEW_OUT: out }, { api: s.api, say: (l) => said.push(l) });
+    assert.ok(said.every((l) => /^open: (done|failed)$/.test(l)));
+    return { code, ...JSON.parse(readFileSync(join(out, 'stored.json'), 'utf8')) };
+  };
+  const calls = store.calls.length;
+  assert.deepEqual(read(store), { code: 0, pr: 7, open: state(store.issues[0]).open });
+  assert.ok(store.calls.slice(calls).every((c) => c.method === 'GET'));
+  assert.deepEqual(read(fakeRepo({ fail: () => true })), { code: 1, pr: 7, open: null });
+});
+
+test('a record of the wrong shape counts as unreadable and is still recorded', () => {
+  for (const bad of [{ finder: finder({ seats: {} }) }, { finder: finder(), referee: referee([], { items: {} }) }, { finder: finder(), referee: referee([], { items: [null] }) }]) {
+    const { code, store } = run(bad);
+    assert.deepEqual([code, state(store.issues[0]).last.verdict], [1, 'no-verdict']);
+  }
+});
+
+test('a key in the cited code is not written', () => {
+  const key = `sk-ant-${'a1B2'.repeat(8)}`;
+  const tip = commit(`one\n${key}\nthree\n`);
+  const { store } = run({ finder: finder({ head: tip, findings: [finding()] }), referee: referee([confirmed], { head: tip }) });
+  assert.ok(!JSON.stringify(store.calls).includes(key));
 });
 
 test('a record that cannot be read, or of another pull request, fails the job and clears nothing', () => {
@@ -152,10 +230,18 @@ test('a string shaped like a model key is never written, and raises a card', () 
   assert.equal(cards(store).length, 1);
 });
 
-test('the posting job holds no model key and can write issues of the review repo only', () => {
-  const job = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8').split(/^ {2}post:$/m)[1];
-  assert.deepEqual([...new Set([...job.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort(), ['LOG_KEY', 'PUBLISHER_APP_ID', 'PUBLISHER_APP_KEY']);
-  assert.deepEqual([...job.matchAll(/permissions: '(.*)'/g)].map((m) => m[1]), ['{"issues":"write"}']);
-  assert.match(job, /repository: termenbox\/termenbox-security\n/);
-  assert.match(job, /needs: review\n[\s\S]*if: \$\{\{ always\(\) \}\}/);
+const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
+const jobText = (name) => workflow.split(new RegExp(`^  ${name}:$`, 'm'))[1]?.split(/^ {2}\S/m)[0] ?? '';
+const permissions = (name) => /^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(jobText(name))?.[1].trim().split(/\n\s*/);
+
+test('the jobs with the review repo key hold no model key, read the source token and write at most its issues', () => {
+  assert.match(workflow, /^permissions: \{\}$/m);
+  for (const [name, issues] of [['open', 'read'], ['post', 'write']]) {
+    const job = jobText(name);
+    assert.deepEqual(permissions(name), ['contents: read']);
+    assert.deepEqual([...new Set([...job.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort(), ['LOG_KEY', 'PUBLISHER_APP_ID', 'PUBLISHER_APP_KEY']);
+    assert.deepEqual([...job.matchAll(/permissions: '(.*)'/g)].map((m) => m[1]), [`{"issues":"${issues}"}`]);
+    assert.match(job, /repository: termenbox\/termenbox-security\n/);
+  }
+  assert.match(jobText('post'), /needs: review\n[\s\S]*if: \$\{\{ always\(\) \}\}/);
 });

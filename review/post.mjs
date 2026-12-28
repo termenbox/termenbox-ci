@@ -1,10 +1,11 @@
 // The posting job: `node review/post.mjs`, after the review job and also when it failed. It calls no model. It computes
 // the verdict from the two records and the open findings of the pull request, and everything it writes goes to the
 // private review repo: one issue per pull request holds the open findings, and a comment on it is the owner's card.
+// `node review/post.mjs open` runs before the review and writes the stored open findings out for the referee.
 // The verdict only advises: nothing is written to the source. What is printed is one line from a closed set of words.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +16,8 @@ import { effects, judge, verdict } from './verdict.mjs';
 const REPO = 'termenbox/termenbox-security';
 const ISSUES = `repos/${REPO}/issues`;
 const FINDINGS = 'review-findings';
-// a store labelled so did not hold all of its findings once, so it counts as unreadable
-const OVERFLOW = 'review-overflow';
+// set before a store is written and taken off only when all of it is there: a store still labelled counts as unreadable
+const INCOMPLETE = 'review-incomplete';
 const UNSTORED = 'review-unstored';
 const MAX_BODY = 60_000;
 const SHA = /^[0-9a-f]{40}$/;
@@ -28,25 +29,31 @@ function ghApi(method, path, body) {
   return out.trim() ? JSON.parse(out) : {};
 }
 
+/** `x` with every string shaped like a model key replaced; `found()` is told of each. */
+function scrub(x, found) {
+  if (typeof x === 'string') {
+    const out = x.replace(KEY, '[removed]');
+    if (out !== x) found();
+    return out;
+  }
+  if (Array.isArray(x)) return x.map((v) => scrub(v, found));
+  if (x === null || typeof x !== 'object') return x;
+  return Object.fromEntries(Object.entries(x).map(([k, v]) => [scrub(k, found), scrub(v, found)]));
+}
+
+const objects = (x) => Array.isArray(x) && x.every((v) => v !== null && typeof v === 'object');
+const absentOr = (x, fits) => x === undefined || x === null || fits(x);
+
 /** The two records as far as they can be trusted; `bad` says that one was there and cannot be used. */
 function records(dir, pr) {
   let bad = false;
   let leaked = false;
-  const scrub = (x) => {
-    if (typeof x === 'string') {
-      const out = x.replace(KEY, '[removed]');
-      leaked ||= out !== x;
-      return out;
-    }
-    if (Array.isArray(x)) return x.map(scrub);
-    if (x === null || typeof x !== 'object') return x;
-    return Object.fromEntries(Object.entries(x).map(([k, v]) => [scrub(k), scrub(v)]));
-  };
+  const found = () => { leaked = true; };
   const read = (name, fits) => {
     const path = join(dir, `${name}.json`);
     if (!existsSync(path)) return undefined;
     try {
-      const value = scrub(JSON.parse(readFileSync(path, 'utf8')));
+      const value = scrub(JSON.parse(readFileSync(path, 'utf8')), found);
       if (fits(value)) {
         leaked ||= value.leaked === true;
         return value;
@@ -55,8 +62,8 @@ function records(dir, pr) {
     bad = true;
     return undefined;
   };
-  const finder = read('finder', (r) => r?.pr === pr && SHA.test(r.head) && SHA.test(r.base));
-  const referee = read('referee', (r) => !!finder && r?.head === finder.head);
+  const finder = read('finder', (r) => r?.pr === pr && SHA.test(r.head) && SHA.test(r.base) && Array.isArray(r.changed) && (!!r.skipped || (objects(r.seats) && absentOr(r.findings, Array.isArray) && absentOr(r.asked, Array.isArray))));
+  const referee = read('referee', (r) => !!finder && r?.head === finder.head && objects(r.seats) && absentOr(r.answers, Array.isArray) && absentOr(r.items, objects));
   return { finder, referee, bad, leaked };
 }
 
@@ -69,23 +76,35 @@ function reader(finder, gitDir, work) {
   }
 }
 
-/** The pull request's store: `{ issue, state }`, `state.open` null when it cannot be read. Listed, not searched: a search can lag. */
-function load(api, title) {
+const CARD = 'Security card';
+const NOT_STORED = 'Review findings not stored';
+
+function list(api, query) {
+  const all = [];
+  for (let page = 1; ; page += 1) {
+    const some = api('GET', `${ISSUES}?${query}&per_page=100&page=${page}`);
+    all.push(...some);
+    if (some.length < 100) return all;
+  }
+}
+
+/**
+ * The pull request's store: `{ issue, state }`, `state.open` null when it cannot be read, also while findings that did
+ * not reach it wait in an issue of their own. Listed, not searched: a search can lag.
+ */
+function load(api, pr) {
+  let issue;
   try {
-    const found = [];
-    for (let page = 1; ; page += 1) {
-      const list = api('GET', `${ISSUES}?labels=${FINDINGS}&state=all&per_page=100&page=${page}`);
-      found.push(...list.filter((i) => i.title === title));
-      if (list.length < 100) break;
-    }
-    if (!found.length) return { state: { open: [], closed: [], carded: [] } };
-    const [issue] = found;
-    if (found.length > 1 || issue.labels.some((l) => l.name === OVERFLOW)) return { issue, state: { open: null } };
+    const found = list(api, `labels=${FINDINGS}&state=all`).filter((i) => i.title === `Review findings: source pull request ${pr}`);
+    [issue] = found;
+    const waiting = list(api, `labels=${UNSTORED}&state=open`).some((i) => [CARD, NOT_STORED].some((kind) => i.title === `${kind}: source pull request ${pr}`));
+    if (waiting || found.length > 1 || issue?.labels.some((l) => l.name === INCOMPLETE)) return { issue, state: { open: null } };
+    if (!issue) return { state: { open: [], closed: [], carded: [] } };
     const body = issue.body.replaceAll('\r', '');
     const state = JSON.parse(body.slice(body.indexOf('```json\n') + 8, body.lastIndexOf('\n```')));
     return { issue, state: [state.open, state.closed, state.carded].every(Array.isArray) ? state : { open: null } };
   } catch {
-    return { state: { open: null } };
+    return { issue, state: { open: null } };
   }
 }
 
@@ -99,12 +118,15 @@ function deliver(api, title, content) {
   for (const part of parts.slice(1)) api('POST', `${ISSUES}/${number}/comments`, { body: part });
 }
 
-/** Judges and writes; false when something was not stored or a record could not be used. */
+/** Judges and writes; false when a record is missing or unusable, or something was not stored. */
 function post({ pr, out, gitDir, work, api }) {
   const title = `Review findings: source pull request ${pr}`;
   const { finder, referee, bad, leaked } = records(out, pr);
-  const { issue, state } = load(api, title);
+  const { issue, state } = load(api, pr);
   const models = !finder?.skipped;
+  const missing = !finder || (models && !referee);
+  // a referee that was not shown the stored findings has not judged them
+  const unshown = !!referee && referee.storeRead !== true;
   const head = finder?.head ?? 'unknown';
   const judged = judge({
     open: state.open,
@@ -119,53 +141,74 @@ function post({ pr, out, gitDir, work, api }) {
   const items = referee?.items ?? [];
   // no model-free gate is run here yet, so none is wanted
   const context = { gates: {}, models, passes: finder?.passes ?? 1, items };
-  const result = verdict({ ...context, open: judged.open, unreadable: judged.unreadable, malformed: judged.malformed, wanted: [], skipped: finder?.skipped, seats, changed: finder?.changed, asked: finder?.asked ?? [] });
+  const result = verdict({ ...context, open: judged.open, unreadable: judged.unreadable || unshown, malformed: judged.malformed, wanted: [], skipped: finder?.skipped, seats, changed: finder?.changed, asked: finder?.asked ?? [] });
   const { securityCard, ledger } = effects(result, { ...context, open: judged.open, nits: judged.nits });
 
-  const security = judged.open.filter((f) => f.security);
-  const due = [...(securityCard ? security.map((f) => f.id) : []), ...(leaked ? [`key:${head}`] : [])];
+  // the cited code is read here, after the records were scrubbed
+  let inCode = false;
+  const clean = (x) => scrub(x, () => { inCode = true; });
+  const open = clean(judged.open);
+  const nits = clean(judged.nits);
+  const keyed = leaked || inCode;
+  const security = open.filter((f) => f.security);
+  const due = [...(securityCard ? security.map((f) => f.id) : []), ...(keyed ? [`key:${head}`] : [])];
   const last = { head, verdict: result.verdict, why: result.why, ledger };
   const unstored = () => {
-    const kind = due.length ? 'Security card' : 'Review findings not stored';
-    deliver(api, `${kind}: source pull request ${pr}`, { last, leaked, open: judged.open, nits: judged.nits, closed: judged.closed, items });
+    deliver(api, `${due.length ? CARD : NOT_STORED}: source pull request ${pr}`, { last, leaked: keyed, open, nits, closed: judged.closed, items });
   };
 
   if (judged.unreadable) {
-    if (due.length || judged.open.length || judged.nits.length) unstored();
+    if (due.length || open.length || nits.length) unstored();
     return false;
   }
 
-  const next = { v: 1, pr, last, open: judged.open, nits: judged.nits, items, closed: [...state.closed, ...judged.closed], carded: state.carded };
+  // without a finder record there is nothing to apply: only the verdict is new
+  const next = finder ? { v: 1, pr, last, open, nits, items, closed: [...state.closed, ...judged.closed], carded: state.carded } : { ...state, v: 1, pr, last };
   const fresh = due.filter((id) => !state.carded.includes(id));
-  // without a record nothing has changed; a clean first review needs no issue
-  const changed = !!finder && (!!issue || [next.open, next.nits, next.closed, items].some((l) => l.length));
-  if (!changed && !fresh.length) return !bad;
+  // a clean first review needs no issue
+  const changed = missing || bad || unshown || !!issue || [open, nits, next.closed, items].some((l) => l.length);
+  const done = !bad && !missing && !unshown;
+  if (!changed && !fresh.length) return done;
 
   let number = issue?.number;
-  const save = (value) => {
-    if (number) api('PATCH', `${ISSUES}/${number}`, { body: render(value) });
-    else number = api('POST', ISSUES, { title, body: render(value), labels: [FINDINGS] }).number;
-  };
-  const stored = changed ? next : { ...state, v: 1, pr };
   try {
-    if (render({ ...stored, carded: [...stored.carded, ...fresh] }).length > MAX_BODY) {
-      number ??= api('POST', ISSUES, { title, body: 'The findings did not fit here.', labels: [FINDINGS] }).number;
-      api('POST', `${ISSUES}/${number}/labels`, { labels: [OVERFLOW] });
+    if (number) api('POST', `${ISSUES}/${number}/labels`, { labels: [INCOMPLETE] });
+    else number = api('POST', ISSUES, { title, body: render(state), labels: [FINDINGS, INCOMPLETE] }).number;
+    const carded = { ...next, carded: [...next.carded, ...fresh] };
+    if (render(carded).length > MAX_BODY) {
       unstored();
       return false;
     }
-    save(stored);
+    const save = (value) => api('PATCH', `${ISSUES}/${number}`, { body: render(value) });
+    save(next);
     if (fresh.length) {
-      const what = [security.length ? `${security.length} open security finding(s)` : '', leaked ? 'a model key in an answer' : ''].filter(Boolean).join(' and ');
-      api('POST', `${ISSUES}/${number}/comments`, { body: `Security card: ${what}, source pull request ${pr}, head ${head}. See the issue text.` });
+      const what = [security.length ? `${security.length} open security finding(s)` : '', keyed ? 'a model key in an answer or in the code' : ''].filter(Boolean).join(' and ');
+      api('POST', `${ISSUES}/${number}/comments`, { body: `${CARD}: ${what}, source pull request ${pr}, head ${head}. See the issue text.` });
       // marked only once the card is there, so a failed one is raised again
-      save({ ...stored, carded: [...stored.carded, ...fresh] });
+      save(carded);
     }
+    api('DELETE', `${ISSUES}/${number}/labels/${INCOMPLETE}`);
   } catch {
     unstored();
     return false;
   }
-  return !bad;
+  return done;
+}
+
+/** Before the review: the stored open findings as `stored.json`, `open` null when the store cannot be read. */
+export function openStore(env = process.env, { api = ghApi, say = console.log } = {}) {
+  let ok = false;
+  try {
+    const pr = Number(env.REVIEW_PR);
+    if (Number.isInteger(pr) && pr > 0) {
+      mkdirSync(env.REVIEW_OUT, { recursive: true });
+      const { open } = load(api, pr).state;
+      writeFileSync(join(env.REVIEW_OUT, 'stored.json'), JSON.stringify({ pr, open }));
+      ok = open !== null;
+    }
+  } catch { /* no error text is printed */ }
+  say(ok ? 'open: done' : 'open: failed');
+  return ok ? 0 : 1;
 }
 
 /** The job from its environment; returns the exit code, which says whether all was delivered, never the verdict. */
@@ -185,4 +228,4 @@ export function main(env = process.env, { api = ghApi, say = console.log } = {})
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = process.argv[2] === 'open' ? openStore() : main();
