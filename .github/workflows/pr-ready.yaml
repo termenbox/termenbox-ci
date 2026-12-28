@@ -1,10 +1,11 @@
 name: PR Ready
 run-name: PR Ready
 
-# Keeps one state for each open, ready pull request of the source repo as the `flow` commit status on its head. It runs
-# when a pull request is marked ready, again when a status run finishes, and on a timer for what was missed; every run
-# reads all of them, so which event started it does not matter. No code of a pull request runs here and nothing is
-# merged. Every run has the same jobs and steps and prints nothing but exit codes.
+# Keeps one state for each open, ready pull request of the source repo as the `flow` commit status on its head, and writes
+# what the owner sees of it on two private issues of the source. It runs when a pull request is marked ready, again when a
+# status run finishes, and on a timer for what was missed; every run reads all of them, so which event started it does not
+# matter. No code of a pull request runs here and nothing is merged. Every run has the same jobs and steps and prints
+# nothing but exit codes.
 on:
   repository_dispatch:
     types: [source-ready]
@@ -32,8 +33,8 @@ defaults:
 env:
   LEDGER_OFF: '1'
 
-# Neither job waits for the other or passes it a value: the heartbeat is written when a head fails, and a step's
-# environment is printed in the public log.
+# No job waits for another or passes it a value: the heartbeat and the owner queue are written when a head fails, and a
+# step's environment is printed in the public log.
 jobs:
   classify:
     name: Classify
@@ -114,3 +115,48 @@ jobs:
           LEDGER_TOKEN: ${{ steps.ledger.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node flow/record.mjs
+
+  queue:
+    name: Queue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: flow
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read pull requests and write the owner's issues
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"read","issues":"write"}'
+
+      # without it the digest says that the ledger was not read; the cards do not depend on it
+      - name: Token to read the ledger
+        id: ledger
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          repository: termenbox/termenbox-ledger
+          permissions: '{"contents":"read"}'
+
+      - name: Cards, window and digest
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          LEDGER_TOKEN: ${{ steps.ledger.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node flow/queue.mjs
