@@ -1,24 +1,26 @@
 #!/usr/bin/env node
 // The reading of docs/meters/acp-adapter-overhead.md (termenbox-source; plan own-rust-acp-adapter, step 3.4) against a
-// built termenbox-server: the built-in adapter and the Node `claude-agent-acp`, through the same server process.
+// built termenbox-server: the built-in adapter and the Node `claude-agent-acp`, each through its own process of that
+// one server binary, set up alike.
 //
 //   node scripts/acp-adapter-overhead.mjs --server <termenbox-server> --adapter <claude-agent-acp> \
-//     --claude <claude binary> [--starts 10] [--work <scratch dir>]
+//     --claude <claude binary> [--starts 10, at most 14] [--work <scratch dir>]
 //
-// No login, no spend, no prompt: the server gets an empty HOME, a cleared environment, a dummy key and an API
-// endpoint that is closed. Stdout carries numbers only (the workflow log is public); everything else is on stderr.
+// No login, no spend, no prompt: a server gets an empty HOME, a cleared environment, a dummy key and an API endpoint
+// that is closed. Stdout carries numbers and fixed text only (the workflow log is public); everything else is on stderr.
 //
 // The script is the client: a WebSocket on loopback, signed in with its own throwaway keys. "Ready" is from sending
 // `new_workspace` to the server's listing of it, which the server sends after the adapter answered `session/new`.
-// Arms are alternated. Memory is Private_Dirty, read 8 s after ready:
+// Starts of the arms alternate, after one discarded warm-up start of each. Memory is Private_Dirty, read 8 s after ready:
 //   node: every process of that session's adapter, never `claude` or what `claude` starts;
-//   own:  growth of the server's own process over that start. Its sessions stay open, so a later start cannot reuse
-//         what an earlier one freed. Reported: the sum of the growths divided by the sessions.
+//   own:  growth of the server's own process over that start, summed over the starts and divided by them, plus what the
+//         server's other processes beside `claude` took, divided by the sessions held. This server runs no Node session
+//         and its sessions stay open, so no start can reuse heap that an earlier session freed.
 // Exit 1 if an arm did not give all its starts.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -34,17 +36,19 @@ const adapterPath = need('adapter');
 const adapter = realpathSync(adapterPath);
 const claude = realpathSync(need('claude'));
 const STARTS = Number(opt('starts', 10));
+// The server takes at most 16 sessions: the measured starts and the warm-up.
+if (!Number.isInteger(STARTS) || STARTS < 1 || STARTS > 14) { console.error('--starts is 1 to 14'); process.exit(2); }
 const SETTLE_MS = 8000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const root = mkdtempSync(join(realpathSync(resolve(opt('work', tmpdir()))), 'acp-overhead-'));
-const [home, config, work, bin, tmp] = ['home', 'config', 'work', 'bin', 'tmp'].map((d) => { mkdirSync(join(root, d)); return join(root, d); });
+const [work, bin] = ['work', 'bin'].map((d) => { mkdirSync(join(root, d)); return join(root, d); });
 symlinkSync(claude, join(bin, 'claude'));
 const groups = new Set();
+const servers = new Set();
 const killGroup = (pid) => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } };
-let server;
 process.on('exit', () => {
-  server?.kill('SIGKILL'); // the agents die with it (PR_SET_PDEATHSIG)
+  servers.forEach((s) => s.kill('SIGKILL')); // the agents die with it (PR_SET_PDEATHSIG)
   groups.forEach(killGroup);
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
@@ -66,14 +70,19 @@ function privateKb(pid) {
   if (!found) throw new Error('no Private_Dirty');
   return Number(found[1]);
 }
-const children = () => processes().filter((p) => p.ppid === server.pid).map((p) => p.pid);
-// Every process under `pid` or in its group, without the `claude` subtrees.
-function beside(pid) {
+const children = (server) => processes().filter((p) => p.ppid === server.pid).map((p) => p.pid);
+// Every process under `pid` (itself included) or in its group, without the `claude` subtrees.
+function tree(pid, group) {
   const all = processes();
   const under = (p, test) => { for (let q = p; q; q = q.pid === pid ? undefined : all.find((x) => x.pid === q.ppid)) if (test(q.pid)) return true; return false; };
-  const mine = all.filter((p) => p.pgrp === pid || under(p, (x) => x === pid));
-  if (!mine.some((p) => isClaude(p.pid))) throw new Error('no claude process under the session');
-  return mine.filter((p) => !under(p, isClaude));
+  const mine = all.filter((p) => (group && p.pgrp === pid) || under(p, (x) => x === pid));
+  return { mine, beside: mine.filter((p) => !under(p, isClaude)) };
+}
+const privateSum = (list) => list.reduce((n, p) => n + privateKb(p.pid), 0);
+// The server's processes that are neither the server nor `claude`'s.
+function helpers(server) {
+  const list = tree(server.pid, false).beside.filter((p) => p.pid !== server.pid);
+  return { count: list.length, kb: privateSum(list) };
 }
 
 // --- the server ---
@@ -83,13 +92,14 @@ const freePort = () => new Promise((ok) => {
 });
 const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
 
-async function startServer() {
+async function startServer(tag) {
+  const [home, config, tmp] = ['home', 'config', 'tmp'].map((d) => { const at = join(root, tag, d); mkdirSync(at, { recursive: true }); return at; });
   const signer = generateKeyPairSync('ed25519');
   const signerPublic = b64(signer.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32));
   const claim = b64(randomBytes(32));
   const toml = (v) => JSON.stringify(v);
   writeFileSync(join(config, 'acp-agents.toml'), [
-    `max_sessions = ${2 * STARTS + 2}`,
+    `max_sessions = ${STARTS + 2}`,
     'builtin = true',
     // The server takes only the agent names it knows from a client, and `claude` stays its own adapter: the Node
     // adapter's entry goes under another known name.
@@ -103,7 +113,7 @@ async function startServer() {
   // The folder-trust gate would ask before a start; the owner's yes is recorded beforehand, so HOME stays empty.
   writeFileSync(join(config, 'acp-trusted.json'), JSON.stringify([work]));
   const [port, udp, closed] = [await freePort(), await freePort(), await freePort()];
-  server = spawn(serverBin, [], {
+  const server = spawn(serverBin, [], {
     cwd: root,
     stdio: ['ignore', 2, 2],
     env: {
@@ -115,13 +125,14 @@ async function startServer() {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', CLAUDE_CODE_MAX_RETRIES: '1', ENABLE_TOOL_SEARCH: 'false',
     },
   });
+  servers.add(server);
   server.on('error', (e) => { console.error(`server: ${e.message}`); process.exit(1); });
   for (let i = 0; ; i++) {
     if (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)) break;
     if (i > 200 || server.exitCode !== null) throw new Error('the server did not come up');
     await sleep(100);
   }
-  return { port, signer, claim };
+  return { server, port, signer, claim };
 }
 
 async function connect({ port, signer, claim }) {
@@ -167,15 +178,16 @@ async function connect({ port, signer, claim }) {
 
 // --- the two arms ---
 const arms = {
-  own: { agent: 'claude', ready: [], growth: [], extra: [], error: null },
+  own: { agent: 'claude', ready: [], growth: [], helpers: 0, helperKb: 0, error: null },
   node: { agent: 'codex', ready: [], memory: [], serverGrowth: [], error: null },
 };
-let client;
 
+// Start `i` of an arm; 0 is the warm-up, which is not recorded.
 async function start(name, i) {
   const arm = arms[name];
+  const { server, client } = arm;
   const label = `${name}-${i}`;
-  const known = new Set(children());
+  const known = new Set(children(server));
   const before = privateKb(server.pid);
   const began = performance.now();
   const id = await client.ask(
@@ -185,24 +197,30 @@ async function start(name, i) {
   const ready = performance.now() - began;
   await sleep(SETTLE_MS);
   const grown = privateKb(server.pid) - before;
-  const started = children().filter((p) => !known.has(p));
+  const started = children(server).filter((p) => !known.has(p));
   const session = started.find((p) => (name === 'own' ? isClaude(p) : readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0').includes(adapter)));
   if (!session) throw new Error('no process was started for the session');
   groups.add(session);
   if (name === 'own') {
-    arm.growth.push(grown);
-    arm.extra.push(started.reduce((n, p) => n + (isClaude(p) ? 0 : 1), 0));
+    const now = helpers(server);
+    arm.helpers = Math.max(arm.helpers, now.count - arm.baseline.count);
+    arm.helperKb = (now.kb - arm.baseline.kb) / (i + 1); // per session held
+    if (i) arm.growth.push(grown);
   } else {
-    arm.memory.push(beside(session).reduce((sum, p) => sum + privateKb(p.pid), 0));
-    arm.serverGrowth.push(grown);
+    const { mine, beside } = tree(session, true);
+    if (!mine.some((p) => isClaude(p.pid))) throw new Error('no claude process under the session');
+    if (i) {
+      arm.memory.push(privateSum(beside));
+      arm.serverGrowth.push(grown);
+    }
     client.send({ type: 'close_workspace', workspace: id });
-    for (let n = 0; children().includes(session); n++) {
+    for (let n = 0; children(server).includes(session); n++) {
       if (n > 100) throw new Error('the closed session did not end');
       await sleep(100);
     }
     groups.delete(session);
   }
-  arm.ready.push(ready);
+  if (i) arm.ready.push(ready);
 }
 
 // --- what the Node arm needs installed: the npm packages beside it ---
@@ -211,21 +229,39 @@ function size(path) {
   if (!s.isDirectory()) return s.size;
   return readdirSync(path).reduce((n, d) => n + size(join(path, d)), 0);
 }
-function packages() {
-  const modules = join(adapterPath.slice(0, adapterPath.lastIndexOf('/node_modules/')), 'node_modules');
-  const list = readdirSync(modules).filter((d) => !d.startsWith('.')).flatMap((d) => (d.startsWith('@') ? readdirSync(join(modules, d)).map((e) => `${d}/${e}`) : [d]));
-  // The adapter brings its own `claude` as a platform package; it is not needed beside the owner's.
-  const bundled = list.filter((p) => /^@anthropic-ai\/claude-.*(linux|darwin|win32)/.test(p));
-  const bytes = (names) => names.reduce((n, p) => n + size(join(modules, p)), 0);
-  return { count: list.length - bundled.length, mb: bytes(list.filter((p) => !bundled.includes(p))) / 1e6, bundled: bytes(bundled) / 1e6 };
+// Every package under a `node_modules`, the nested ones too.
+function installed(modules) {
+  return readdirSync(modules).filter((d) => !d.startsWith('.'))
+    .flatMap((d) => (d.startsWith('@') ? readdirSync(join(modules, d)).map((e) => join(d, e)) : [d]))
+    .flatMap((name) => {
+      const path = join(modules, name);
+      return [{ name, path }, ...(existsSync(join(path, 'node_modules')) ? installed(join(path, 'node_modules')) : [])];
+    });
 }
+const adapterModules = join(adapterPath.slice(0, adapterPath.lastIndexOf('/node_modules/')), 'node_modules');
+function packages() {
+  // The adapter brings its own `claude` as a platform package; it is not needed beside the owner's.
+  const isBundled = (p) => /^@anthropic-ai\/claude-.*(linux|darwin|win32)/.test(p.name);
+  const list = installed(adapterModules);
+  const bundled = list.filter(isBundled).reduce((n, p) => n + size(p.path), 0);
+  return { count: list.filter((p) => !isBundled(p)).length, mb: (size(adapterModules) - bundled) / 1e6, bundled: bundled / 1e6 };
+}
+// The version a program says, digits only: what else it prints does not reach the public log.
+const version = (program, env) => execFileSync(program, ['--version'], { env, encoding: 'utf8' }).match(/\d+\.\d+\.\d+(-[0-9a-z.]+)?/i)?.[0] ?? 'unknown';
 
 try {
-  // Read the binary once, so the first start of neither arm pays for a cold disk.
-  execFileSync(claude, ['--version'], { env: { HOME: home, PATH: '/usr/bin:/bin', DISABLE_AUTOUPDATER: '1' }, stdio: 'ignore' });
-  client = await connect(await startServer());
+  const quiet = { HOME: root, PATH: '/usr/bin:/bin', DISABLE_AUTOUPDATER: '1' };
+  const adapterVersion = JSON.parse(readFileSync(join(adapterModules, '@agentclientprotocol/claude-agent-acp/package.json'), 'utf8')).version;
+  // This also reads the `claude` binary once, so the first start of neither arm pays for a cold disk.
+  console.log(`versions claude=${version(claude, quiet)} claude-agent-acp=${adapterVersion} termenbox-server=${version(serverBin, quiet)} node=${process.versions.node}`);
+  for (const [name, arm] of Object.entries(arms)) {
+    const up = await startServer(name);
+    arm.server = up.server;
+    arm.client = await connect(up);
+  }
   await sleep(SETTLE_MS);
-  for (let i = 0; i < STARTS; i++) {
+  arms.own.baseline = helpers(arms.own.server);
+  for (let i = 0; i <= STARTS; i++) {
     for (const name of i % 2 ? ['node', 'own'] : ['own', 'node']) {
       const arm = arms[name];
       if (arm.error) continue;
@@ -233,11 +269,12 @@ try {
         await start(name, i);
       } catch (e) {
         arm.error = e;
-        console.error(`${name} arm, start ${i + 1}: ${e.stack}`);
+        console.error(`${name} arm, ${i ? `start ${i}` : 'warm-up'}: ${e.stack}`);
+        if (name === 'own' && !i) console.log('error: the built-in adapter did not start. Is it in this ref? The reason is in the encrypted log.');
       }
     }
   }
-  client.close();
+  Object.values(arms).forEach((arm) => arm.client.close());
 } catch (e) {
   console.error(e.stack);
   process.exitCode = 1;
@@ -257,8 +294,11 @@ for (const [name, arm] of Object.entries(arms)) {
   if (n < STARTS) process.exitCode = 1;
   if (!n) continue;
   if (name === 'own') {
-    console.log(`  added_private_mb per_session=${mb(sum(arm.growth.slice(0, n)) / n)} (server growth over ${n} held sessions / ${n}; one start median=${mb(median(arm.growth))} worst=${mb(Math.max(...arm.growth))})`);
-    console.log(`  processes_beside_claude max=${Math.max(...arm.extra)}`);
+    const server = sum(arm.growth) / n;
+    console.log(`  added_private_mb per_session=${mb(server + arm.helperKb)} (server=${mb(server)} other_processes=${mb(arm.helperKb)}; server growth of one start median=${mb(median(arm.growth))} worst=${mb(Math.max(...arm.growth))})`);
+    console.log(`  processes_beside_claude max=${arm.helpers}`);
+    const flat = arm.growth.filter((kb) => kb <= 0).length;
+    if (flat) console.log(`  flag: ${flat} of ${n} starts grew the server by zero or less, so per_session may read low`);
   } else {
     console.log(`  added_private_mb median=${mb(median(arm.memory))} worst=${mb(Math.max(...arm.memory))}`);
     console.log(`  not_in_the_meter server_growth_mb per_session=${mb(sum(arm.serverGrowth) / arm.serverGrowth.length)}`);
@@ -268,7 +308,8 @@ for (const [name, arm] of Object.entries(arms)) {
 if (arms.own.ready.length === STARTS && arms.node.ready.length === STARTS) {
   console.log(`ready_ratio own/node median=${(median(arms.own.ready) / median(arms.node.ready)).toFixed(2)}`);
 }
+if (arms.own.ready.length) console.log(`needed_beyond_claude own: processes_run_beside_claude=${arms.own.helpers} (nothing was installed for this arm; a package count is not measured)`);
 const p = packages();
-console.log(`needed_beyond_claude own: packages=0`);
 console.log(`needed_beyond_claude node: node_runtime=1 npm_packages=${p.count} npm_mb=${p.mb.toFixed(1)} (bundled claude, not needed, mb=${p.bundled.toFixed(1)})`);
+console.log('same_events: not measured. No test or script runs one recorded scenario through both arms; testdata/acp/claude holds the Node adapter\'s own ACP output.');
 process.exit(process.exitCode ?? 0);

@@ -2,7 +2,7 @@ name: ACP adapter overhead
 
 # The reading of plan own-rust-acp-adapter, step 3.4 (docs/meters/acp-adapter-overhead.md in termenbox-source): it builds
 # the release server of one source ref and runs this repo's scripts/acp-adapter-overhead.mjs, which starts sessions of
-# the server's built-in adapter and of the published Node adapter through that one server, with no prompt, a dummy key
+# the server's built-in adapter and of the published Node adapter through that server binary, with no prompt, a dummy key
 # and a closed API endpoint (no account, no request to the API). Only the script's numbers reach the log; every build
 # output and the processes' stderr go to a file that is uploaded encrypted. Never add a pull_request trigger: a fork PR
 # could change this file and print the checkout.
@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Source ref to measure (a branch, tag or sha of termenbox-source)
-        default: develop
+        description: Source ref to measure, with the built-in adapter (a branch, tag or sha of termenbox-source)
+        required: true
 
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           permissions: '{"contents":"read"}'
       - name: Check out the ref
+        id: src
         env:
           TOKEN: ${{ steps.rt-src.outputs.token }}
           REF: ${{ inputs.ref }}
@@ -43,6 +44,7 @@ jobs:
           sha=$(git -C src rev-parse --verify --quiet --end-of-options "origin/$REF^{commit}" || git -C src rev-parse --verify --quiet --end-of-options "$REF^{commit}") || { echo "no such ref"; exit 1; }
           git -C src checkout --quiet --detach "$sha" >/dev/null 2>&1 || { echo "checkout failed"; exit 1; }
           echo "checked out $(printf '%.8s' "$sha")"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 9
@@ -64,12 +66,15 @@ jobs:
       - name: Run the bench (numbers only)
         id: bench
         if: steps.build.outputs.exit == '0'
+        env:
+          SHA: ${{ steps.src.outputs.sha }}
         run: |
           set +e
+          echo "source=$SHA" > results.txt
           timeout 20m node ci/scripts/acp-adapter-overhead.mjs \
             --server "$PWD/src/target/release/termenbox-server" \
             --adapter "$PWD/adapter/node_modules/.bin/claude-agent-acp" \
-            --claude "$PWD/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude" > results.txt 2> bench.err
+            --claude "$PWD/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude" >> results.txt 2> bench.err
           echo "exit=$?" >> "$GITHUB_OUTPUT"
           tee -a "$GITHUB_STEP_SUMMARY" < results.txt
       - name: Encrypt logs
