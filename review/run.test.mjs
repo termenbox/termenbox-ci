@@ -238,10 +238,13 @@ test('a changed file name that is not UTF-8 refuses the run instead of counting 
 
 const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
 
-test('the job names no secret but the model key, the log key and the review app, and asks for no write', () => {
-  const named = new Set([...workflow.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]));
+// the posting job holds other secrets and a write; post.test.mjs covers it
+const reviewJob = workflow.split(/^ {2}post:$/m)[0];
+
+test('the review job names no secret but the model key, the log key and the review app, and asks for no write', () => {
+  const named = new Set([...reviewJob.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]));
   assert.deepEqual([...named].sort(), ['LOG_KEY', 'REVIEW_APP_ID', 'REVIEW_APP_KEY', 'REVIEW_MODEL_KEY']);
-  assert.doesNotMatch(workflow, /"write"|: write$/m);
+  assert.doesNotMatch(reviewJob, /"write"|: write$/m);
 });
 
 test('reviews run one at a time, so starts side by side cannot pass the cap', () => {

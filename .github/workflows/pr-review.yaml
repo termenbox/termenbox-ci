@@ -3,11 +3,12 @@ run-name: "PR Review · #${{ inputs.pr }}"
 
 # Started by hand with a pull request number of the source repo. A finder looks for faults and a referee checks them; both
 # only read the change, and no code of the change runs here. Each stage's record is encrypted before it is uploaded, the
-# finder's before the referee starts. The job posts no verdict and no status.
+# finder's before the referee starts. A second job, with no model, opens the records, computes the verdict and writes it
+# with the findings to the private review repo only; the verdict advises, so nothing is posted to the source.
 # A change that needs the owner, or an author the source does not list, is refused by the flow code of its base branch.
 # The `pr-review` Environment deploys from main only. It holds the model key and the key of an app of its own, installed
 # on the source repo with read access to contents and pull requests and nothing else. No key of an app that can write
-# comes into this job, so a failure is not posted anywhere: the encrypted log is all there is.
+# comes into the review job, so a failure is not posted anywhere: the encrypted log is all there is.
 on:
   workflow_dispatch:
     inputs:
@@ -141,3 +142,87 @@ jobs:
             ${{ secrets.LOG_KEY }}
             ${{ secrets.REVIEW_APP_KEY }}
             ${{ secrets.REVIEW_MODEL_KEY }}
+
+  post:
+    name: Post
+    needs: review
+    # also when the review failed: what it raised before failing still counts
+    if: ${{ always() }}
+    environment: security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: harness
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        continue-on-error: true
+        with:
+          pattern: review-*-sealed
+          merge-multiple: true
+          path: ${{ runner.temp }}/sealed
+
+      - name: Open the records
+        id: records
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/review"
+          for n in finder referee; do
+            f="$RUNNER_TEMP/sealed/$n.json.enc"; [ -f "$f" ] || continue
+            # one that does not open is left as it is, for the job to report as unreadable
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/review/$n.json" || : > "$RUNNER_TEMP/review/$n.json"
+          done
+          f="$RUNNER_TEMP/review/finder.json"
+          jq -r 'select((.head + .base) | test("^[0-9a-f]{80}$")) | "head=\(.head)\nbase=\(.base)"' "$f" >> "$GITHUB_OUTPUT" || echo "no commits to check out"
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        if: always() && steps.records.outputs.head != ''
+        # without the source the findings are still routed
+        continue-on-error: true
+        with:
+          sha: ${{ steps.records.outputs.head }}
+          base: ${{ steps.records.outputs.base }}
+          depth: '0'
+          path: source
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          app-key: ${{ secrets.PUBLISHER_APP_KEY }}
+
+      - name: Token for the review repo
+        id: reviews
+        if: always()
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          app-key: ${{ secrets.PUBLISHER_APP_KEY }}
+          repository: termenbox/termenbox-security
+          permissions: '{"issues":"write"}'
+
+      - name: Verdict and findings, to the review repo
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.reviews.outputs.token }}
+          REVIEW_PR: ${{ inputs.pr }}
+        run: |
+          REVIEW_OUT="$RUNNER_TEMP/review" REVIEW_GIT_DIR="$GITHUB_WORKSPACE/source/.git" node harness/review/post.mjs
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: review-post
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.PUBLISHER_APP_KEY }}

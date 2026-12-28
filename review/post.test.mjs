@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
@@ -150,4 +150,12 @@ test('a string shaped like a model key is never written, and raises a card', () 
   const { store } = run({ finder: finder({ findings: [finding({ failure: `has ${key}` })] }), referee: referee([confirmed]) });
   assert.ok(!JSON.stringify(store.calls).includes(key));
   assert.equal(cards(store).length, 1);
+});
+
+test('the posting job holds no model key and can write issues of the review repo only', () => {
+  const job = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8').split(/^ {2}post:$/m)[1];
+  assert.deepEqual([...new Set([...job.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort(), ['LOG_KEY', 'PUBLISHER_APP_ID', 'PUBLISHER_APP_KEY']);
+  assert.deepEqual([...job.matchAll(/permissions: '(.*)'/g)].map((m) => m[1]), ['{"issues":"write"}']);
+  assert.match(job, /repository: termenbox\/termenbox-security\n/);
+  assert.match(job, /needs: review\n[\s\S]*if: \$\{\{ always\(\) \}\}/);
 });
