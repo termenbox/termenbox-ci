@@ -63,7 +63,7 @@ function alone(finder, gitDir, dir) {
 }
 
 /** One review of one case in `dir`, by the live job's steps. */
-async function once(c, dir, { gitDir, rulesTip, login, key, client }) {
+async function once(c, dir, { gitDir, rulesTip, login, key, client, lessons }) {
   mkdirSync(dir, { recursive: true });
   const file = (name, value) => {
     writeFileSync(join(dir, name), JSON.stringify(value));
@@ -73,7 +73,7 @@ async function once(c, dir, { gitDir, rulesTip, login, key, client }) {
   const pr = { number: PR, state: 'open', draft: false, user: { login }, base: { sha: c.base, ref: 'develop' }, head: { sha: c.head, ref: '', repo: { full_name: SOURCE } } };
   const env = { RUNNER_TEMP: dir, REVIEW_OUT: dir, REVIEW_GIT_DIR: gitDir, REVIEW_PR: String(PR), REVIEW_PR_FILE: file('pr.json', pr), REVIEW_RUNS_FILE: file('runs.json', { workflow_runs: [] }), ANTHROPIC_API_KEY: key };
   const said = [];
-  const io = { say: (l) => said.push(l), makeClient: async () => client, rulesTip };
+  const io = { say: (l) => said.push(l), makeClient: async () => client, rulesTip, lessons };
   // no pull request is there to read or write: the store is always empty
   const store = { say: () => {}, api: (method) => (method === 'GET' ? [] : { number: PR }) };
 
@@ -86,7 +86,9 @@ async function once(c, dir, { gitDir, rulesTip, login, key, client }) {
   if (!finder || finder.skipped) return { outcome: 'not-reviewed', why: finder?.skipped ?? said[0] };
   post(env, store);
   const done = record();
-  return { outcome: done.verdict ?? 'no-verdict', why: done.why, finderOnly: alone(finder, gitDir, dir), ms: done.ms };
+  // the lessons a confirmed finding names
+  const named = (done.open ?? []).filter((f) => f.lesson && f.mark === 'confirmed').map((f) => f.lesson);
+  return { ...(named.length ? { lessons: named } : {}), outcome: done.verdict ?? 'no-verdict', why: done.why, finderOnly: alone(finder, gitDir, dir), ms: done.ms };
 }
 
 const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -100,7 +102,7 @@ function tally(results, field, runs) {
   return { perRun, unstable: cases.filter((v) => new Set(v).size > 1).length, blocked: { n, rate: n ? k / n : null, interval: n ? wilson(k, n) : null } };
 }
 
-export async function replay({ cases, gitDir, rulesTip, out, limit, runs, part, key, makeClient }) {
+export async function replay({ cases, gitDir, rulesTip, out, limit, runs, part, key, makeClient, lessons }) {
   const { owner_login: login } = JSON.parse(execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }));
   const chosen = cases.map((c, i) => ({ ...c, case: i + 1 })).filter(PARTS[part]);
   const budget = { limit, spent: 0, stopped: false };
@@ -112,7 +114,7 @@ export async function replay({ cases, gitDir, rulesTip, out, limit, runs, part, 
     const before = budget.spent;
     for (const c of chosen) {
       const spent = budget.spent;
-      const got = await once(c, join(out, `run${run}`, `case${c.case}`), { gitDir, rulesTip, login, key, client });
+      const got = await once(c, join(out, `run${run}`, `case${c.case}`), { gitDir, rulesTip, login, key, client, lessons });
       if (budget.stopped) break; // the review was cut short, so it says nothing of the reviewer
       results.push({ case: c.case, label: c.label, run, usd: budget.spent - spent, ...got });
     }

@@ -145,10 +145,18 @@ function system(seat, reader, brief) {
 // JSON, so that nothing in a diff can close its field and pose as another
 const user = (parts) => [{ role: 'user', content: JSON.stringify(parts) }];
 
+/** The findings' shape with the field that names a lesson, one of `ids`. */
+function naming(ids) {
+  const schema = structuredClone(FINDINGS_SCHEMA);
+  schema.properties.findings.items.properties.lesson = { type: 'string', enum: ids };
+  return schema;
+}
+
 /** What one finder pass is asked. It takes nothing the author says about the change. `brief` is a path in the base, `alsoRead` the
- * files the base's context map asks for. */
-export function finderRequest({ reader, brief, changed, diff, intentText = '', alsoRead = [] }) {
-  return { system: system('finder', reader, brief), messages: user({ changed, diff, intent: intentText, ...(alsoRead.length ? { alsoRead } : {}) }), tools: TOOLS, schema: FINDINGS_SCHEMA };
+ * files the base's context map asks for, `lessons` the base's questions for these paths. */
+export function finderRequest({ reader, brief, changed, diff, intentText = '', alsoRead = [], lessons = [] }) {
+  const asked = lessons.length ? `\nAlso ask these of this change. When a finding answers one, give its id as \`lesson\`.\n${lessons.map((l) => `- ${l.id}: ${l.question}`).join('\n')}\n` : '';
+  return { system: `${system('finder', reader, brief)}${asked}`, messages: user({ changed, diff, intent: intentText, ...(alsoRead.length ? { alsoRead } : {}) }), tools: TOOLS, schema: lessons.length ? naming(lessons.map((l) => l.id)) : FINDINGS_SCHEMA };
 }
 
 // what makes a finding the same one when it is raised again
@@ -164,7 +172,12 @@ const once = (findings) => findings.filter((f, i) => findings.findIndex((g) => g
  */
 export function numberFindings(passes, head) {
   if (!Array.isArray(passes) || !passes.every(Array.isArray)) return null;
-  return once(passes.flat().map((f) => ({ ...f, id: `${head}-${digest(f)}` })));
+  const all = passes.flat().map((f) => ({ ...f, id: `${head}-${digest(f)}` }));
+  // a lesson one pass names is not lost because another pass did not name it
+  return once(all).map((f) => {
+    const lesson = all.find((g) => g.id === f.id && g.lesson)?.lesson;
+    return lesson ? { ...f, lesson } : f;
+  });
 }
 
 // nothing about who raised a finding, or what was answered before

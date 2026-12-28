@@ -12,6 +12,7 @@ import { ask, createClient, startReview } from './anthropic.mjs';
 import { chooseIntent, covered, diffText, openChange } from './change.mjs';
 import { outOfScope } from './hardstop.mjs';
 import { mapped, MAP, readContext } from './learn/context.mjs';
+import { choose, LESSONS, parse } from './learn/lessons.mjs';
 import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
 import { redact } from './verdict.mjs';
@@ -50,11 +51,11 @@ function passesFor(change, rules) {
   }
 }
 
-/** The context map of the replay's rules commit, else of the base; null where there is none. */
-function contextMap(change, gitDir, rulesTip) {
-  if (!rulesTip) return change.read(change.base, MAP);
+/** The file `path` of the replay's rules commit, else of the base; null where there is none. */
+function trusted(path, change, gitDir, rulesTip) {
+  if (!rulesTip) return change.read(change.base, path);
   try {
-    return execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:${MAP}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }
@@ -62,9 +63,10 @@ function contextMap(change, gitDir, rulesTip) {
 
 /**
  * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
- * the rules of that commit, not of its own base. The live job gives none.
+ * the rules of that commit, not of its own base. `lessons` is the replay's too: a set to try in place of the merged one.
+ * The live job gives neither.
  */
-export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip }) {
+export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip, lessons }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
   // a field that cannot be read refuses as the bad value does
   // merged ones are reviewed by hand, to price a review
@@ -89,14 +91,18 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
   const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
-  const paths = mapped(contextMap(change, gitDir, rulesTip), change.changed);
+  const paths = mapped(trusted(MAP, change, gitDir, rulesTip), change.changed);
+  const asking = choose(lessons ?? parse(trusted(LESSONS, change, gitDir, rulesTip)), change.changed);
+  const ids = asking.map((l) => l.id);
+  // only a lesson that was shown can be named
+  const known = ({ lesson, ...f }) => (ids.includes(lesson) ? { ...f, lesson } : f);
   let leaked = false;
   let sent;
   const results = await Promise.all(Array.from({ length: passes }, async () => {
     const reader = createReader(trees);
     const calls = [];
     const alsoRead = readContext({ reader, probe: createReader(trees), calls, paths });
-    const request = finderRequest({ reader, changed: change.changed, diff, intentText, alsoRead });
+    const request = finderRequest({ reader, changed: change.changed, diff, intentText, alsoRead, lessons: asking });
     sent ??= sentOf(request);
     const from = Date.now();
     const answer = await ask({ client, provider, dataClass: 'private', run: track(reader.run, calls), ...request });
@@ -109,11 +115,11 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
     leaked ||= clean.leaked;
     if (!answer.ok) return { seat: { ...seat, why: answer.why, reply: clean.value } };
     if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer', reply: JSON.stringify(clean.value) } };
-    return { seat: { ...seat, ok: true }, findings: clean.value.findings };
+    return { seat: { ...seat, ok: true }, findings: clean.value.findings.map((f) => known(f ?? {})) };
   }));
   const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
   const diffed = [...included].map((e) => ({ path: e.path, from: e.from, ...hunks(change.patch(e)) }));
-  return { ...record, sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
+  return { ...record, ...(ids.length ? { lessons: ids } : {}), sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
 }
 
 /** The referee's record. `stored` is the open set of earlier heads; it is listed first, so its entry of an id stays. */
@@ -145,7 +151,7 @@ function storedFindings(path, pr) {
 }
 
 /** One stage from the job's environment; returns the exit code. `makeClient` is replaced in tests. */
-export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now(), rulesTip } = {}) {
+export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now(), rulesTip, lessons } = {}) {
   let work;
   try {
     const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -157,7 +163,7 @@ export async function main(stage, env = process.env, { makeClient = createClient
     if (!common.key || common.key.length < 16) { say('review: refused (no-key)'); return 1; }
     let record;
     if (stage === 'finder') {
-      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip });
+      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip, lessons });
     } else if (stage === 'referee') {
       const finder = json(join(out, 'finder.json'));
       if (finder.skipped) { say('review: skipped'); return 0; }

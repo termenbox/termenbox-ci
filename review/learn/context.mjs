@@ -9,13 +9,15 @@ const MAX_CHARS = 100_000;
 
 const strings = (x) => Array.isArray(x) && x.every((s) => typeof s === 'string' && s !== '');
 
+/** Whether one of `changed` is one of `paths`, or lies below one that ends in a slash. */
+export const matches = (paths, changed) => paths.some((when) => changed.some((p) => (when.endsWith('/') ? p.startsWith(when) : p === when)));
+
 /** The files the map `text` asks for when `changed` change; none without a map. A map that cannot be used throws. */
 export function mapped(text, changed) {
   if (text === null || text === undefined) return [];
   const { entries } = JSON.parse(text);
   if (!Array.isArray(entries) || !entries.every((e) => strings(e?.when) && strings(e?.read))) throw new Error('context: the map cannot be used');
-  const hit = (when) => changed.some((p) => (when.endsWith('/') ? p.startsWith(when) : p === when));
-  return [...new Set(entries.filter((e) => e.when.some(hit)).flatMap((e) => e.read))];
+  return [...new Set(entries.filter((e) => matches(e.when, changed)).flatMap((e) => e.read))];
 }
 
 /**

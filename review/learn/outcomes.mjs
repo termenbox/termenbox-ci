@@ -39,7 +39,7 @@ export function readRecords(api) {
       // anyone may comment on a record; only the parts of it are fenced
       const record = assemble([issue.body, ...more.map((c) => c.body).filter((t) => t.startsWith('```json'))]);
       if (!Number.isInteger(record.pr) || !record.base || !record.head) throw new Error('no change named');
-      records.push({ ...record, issue: issue.number, wrong: has(issue, WRONG) });
+      records.push({ ...record, issue: issue.number, at: issue.created_at, wrong: has(issue, WRONG) });
     } catch {
       unreadable += 1;
     }
