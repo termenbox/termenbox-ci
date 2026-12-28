@@ -3,7 +3,7 @@
 
 Used by .github/actions/finish on a failure only. Subcommands:
 
-  summary --job J --log FILE          one line (<= 100 chars) naming the job, its failing step id and the first failing test names
+  summary --job J --log FILE          one line (<= 140 chars, a commit status) naming the job, its failing step id and the first failing test names
   describe-needs  (NEEDS json on stdin)  the commit-status description (<= 140 chars) of the `ci` job
   comment --sha S --job J --run-url U --log FILE --out FILE   the issue comment: header, failing test names, last 150 log lines, scrubbed
   results --sha S --job J --run-url U --log FILE --out FILE --json FILE   every test that ran, passed or failed: a short issue comment and the full JSON, scrubbed
@@ -51,6 +51,10 @@ ASSERTION = re.compile(r"^[ \t]*FAIL: (?:Error: )?(\S.*?)[ \t]*$", re.M)
 LEADING_NOISE = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:\S+ \(\d+:\d+\): )?(?:\S*:\d+:\d+ )?")
 
 
+# The one assertion that gets more room in the summary: it names a wait, which a flaky timeout cannot be traced without.
+# Other assertions may carry page text, and the summary shows in this public repo's run logs. Some waits append what
+# they read in parentheses, so the widened name stops at the first one.
+WAIT_NAME = "assertion: timed out waiting for "
 MAX_ASSERTIONS = 5  # a script that prints many FAIL: lines must not push the script or test names out of the list
 
 
@@ -167,10 +171,15 @@ def failed_step(log):
 
 
 def summary(job, log, environ):
-    """`job: name, name, name`, else `job failed at step`, else `job failed`; scrubbed, at most 100 characters."""
+    """`job: name, name, name`, else `job failed at step`, else `job failed`; scrubbed, at most 140 characters.
+    A timed-out wait gets more room than a test name (WAIT_NAME)."""
     # the job and step ids come from the workflow, not the log; the runner's own env (GITHUB_JOB) would blank them
     job = short_name(job, 40)
-    names = [short_name(scrub(n, environ), 40) for n in parse_test_names(log)[:3]]
+    names = []
+    for n in parse_test_names(log)[:3]:
+        wait = n.startswith(WAIT_NAME)
+        n = scrub(n, environ)
+        names.append(short_name(n.split(" (", 1)[0], 120) if wait else short_name(n, 40))
     step = failed_step(log)
     if names:
         line = f"{job}: " + ", ".join(names)
@@ -179,7 +188,7 @@ def summary(job, log, environ):
     else:
         line = f"{job} failed"
     line = line.replace("\n", " ")
-    return line if len(line) <= 100 else line[:97] + "..."
+    return line if len(line) <= 140 else line[:137] + "..."
 
 
 def describe_needs(needs):
