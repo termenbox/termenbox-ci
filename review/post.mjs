@@ -131,7 +131,8 @@ function post({ pr, out, gitDir, work, api }) {
   // any other answer may still raise a finding, never settle one
   const counted = (referee?.seats ?? []).some((s) => s.seat === 'referee') && referee.seats.every((s) => s.seat !== 'referee' || s.ok === true);
   const stored = new Set((state.open ?? []).map((f) => f?.id));
-  const heard = (a) => (counted && !(unshown && stored.has(a?.id)) ? a : { ...a, mark: 'unsure' });
+  const settles = (a) => a?.mark === 'fixed' || a?.mark === 'refuted';
+  const heard = (a) => (!settles(a) || (counted && !(unshown && stored.has(a?.id))) ? a : { ...a, mark: 'unsure' });
   const judged = judge({
     open: state.open,
     findings: finder?.findings ?? [],

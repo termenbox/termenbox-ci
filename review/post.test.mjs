@@ -266,6 +266,14 @@ test('a stored finding closes on nothing but a counted answer and, for fixed, ch
   assert.deepEqual(wrong, []);
 });
 
+test('a confirmation is kept from any referee, so no later one can refute the finding', () => {
+  const id = `${head}-x`;
+  const stored = run({ finder: finder({ findings: [finding()] }), referee: referee([{ ...confirmed, mark: 'unsure' }]) }).store;
+  run({ finder: finder(), referee: referee([confirmed], { storeRead: false }) }, stored);
+  run({ finder: finder(), referee: referee([{ ...confirmed, mark: 'refuted' }]) }, stored);
+  assert.deepEqual(state(stored.issues[0]).open.map((f) => [f.id, f.mark]), [[id, 'confirmed']]);
+});
+
 const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
 const jobText = (name) => workflow.split(new RegExp(`^  ${name}:$`, 'm'))[1]?.split(/^ {2}\S/m)[0] ?? '';
 const permissions = (name) => /^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(jobText(name))?.[1].trim().split(/\n\s*/);
