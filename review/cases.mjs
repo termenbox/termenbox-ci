@@ -60,7 +60,7 @@ function history(source, ref) {
   return { gitDir: git('rev-parse', '--absolute-git-dir'), commits };
 }
 
-/** `{ cases, left }`: at most `clean` clean proposals, newest first; age is counted back from the tip of `ref`. */
+/** `{ cases, left, named }`, `named` being every pull request a later commit names, a case or not: at most `clean` clean proposals, newest first; age is counted back from the tip of `ref`. */
 export function propose({ source, ref = 'origin/develop', clean = 30 }) {
   const { gitDir, commits } = history(source, ref);
   const landed = new Map();
@@ -102,7 +102,7 @@ export function propose({ source, ref = 'origin/develop', clean = 30 }) {
     if (commit.at > aged || faults.has(commit.pr) || undoes.has(commit.sha)) continue;
     if (add('clean', commit, { kind: 'history', pr: commit.pr })) wanted -= 1;
   }
-  return { cases, left };
+  return { cases, left, named: new Set([...faults.keys(), ...missing]) };
 }
 
 function main(argv) {

@@ -44,6 +44,7 @@ test('vitest results', () => {
   assert.equal(classifyVitest(report([], 'failed')), 'unknown'); // the file did not load
   assert.equal(classifyVitest(report([{ status: 'skipped' }])), 'unknown');
   assert.equal(classifyVitest(null), 'unknown');
+  assert.equal(classifyVitest(report([ok]), 1), 'unknown'); // the run failed outside its assertions
 });
 
 test('the note needs every test file to pass on the base', () => {
@@ -54,24 +55,24 @@ test('the note needs every test file to pass on the base', () => {
 });
 
 /** A repository with a base commit and one change on it; the script is run as the CI step runs it. */
-function run(change, subject = 'fix: change it') {
+function run(change, subject = 'fix: change it', onBase = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'newtests-'));
   try {
     const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
     const commit = (files, message) => {
       for (const [path, text] of Object.entries(files)) {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
-        writeFileSync(join(dir, path), text);
+        writeFileSync(join(dir, path), text, { mode: path.includes('/.bin/') ? 0o755 : 0o644 });
       }
       git('add', '-A');
       git('commit', '-qm', message);
       return git('rev-parse', 'HEAD');
     };
     git('init', '-q');
-    const base = commit({ 'lib.mjs': 'export const a = () => 1;\n' }, 'feat: start');
+    const base = commit({ 'lib.mjs': 'export const a = () => 1;\n', ...onBase }, 'feat: start');
     const head = commit(change, subject);
-    const r = spawnSync(process.execPath, [SCRIPT], { cwd: dir, encoding: 'utf8', env: { ...process.env, BASE: base, HEAD: head, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, 'out'), GITHUB_STEP_SUMMARY: join(dir, 'summary') } });
-    for (const f of ['out', 'summary']) assert.throws(() => readFileSync(join(dir, f)), 'nothing is written to a public channel of the run');
+    const r = spawnSync(process.execPath, [SCRIPT], { cwd: dir, encoding: 'utf8', env: { ...process.env, BASE: base, HEAD: head, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, 'out'), GITHUB_STEP_SUMMARY: join(dir, 'summary'), GITHUB_ENV: join(dir, 'env'), GITHUB_PATH: join(dir, 'path') } });
+    for (const f of ['out', 'summary', 'env', 'path']) assert.throws(() => readFileSync(join(dir, f)), 'nothing is written to a public channel of the run');
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
     for (const line of r.stdout.trimEnd().split('\n')) assert.match(line, /^new-tests[:|] /, 'no line the results reader or the runner could take up');
@@ -100,6 +101,22 @@ test('fixture: a test of a new symbol does not load on the base and is unknown',
   const out = run({ 'lib.mjs': 'export const a = () => 1;\nexport const b = () => 2;\n', 'lib.test.mjs': suite('assert.equal(b(), 2);', 'b') });
   assert.match(out, /^new-tests\| unknown lib\.test\.mjs$/m);
   assert.match(out, /^new-tests: result unknown$/m);
+});
+
+test('fixture: a test that writes to the run files of the step reaches none', () => {
+  const write = "for (const k of ['GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_PATH']) if (process.env[k]) (await import('node:fs')).appendFileSync(process.env[k], 'x');";
+  const out = run({ 'lib.mjs': 'export const a = () => 2;\n', 'lib.test.mjs': `${suite('assert.equal(a(), 2);')}${write}\n` });
+  assert.match(out, /^new-tests\| bites lib\.test\.mjs$/m);
+});
+
+test('fixture: a vitest run that fails with every assertion passing is unknown', () => {
+  const fake = `#!/usr/bin/env node
+const out = process.argv.find((a) => a.startsWith('--outputFile=')).slice(13);
+require('node:fs').writeFileSync(out, JSON.stringify({ testResults: [{ status: 'passed', assertionResults: [{ status: 'passed' }] }] }));
+process.exit(1);
+`;
+  const out = run({ 'lib.mjs': 'export const a = () => 2;\n', 'x.test.mjs': "import { test } from 'vitest';\n" }, undefined, { 'node_modules/.bin/vitest': fake });
+  assert.match(out, /^new-tests\| unknown x\.test\.mjs$/m);
 });
 
 test('fixture: a refactor is skipped', () => {

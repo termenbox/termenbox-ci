@@ -84,15 +84,16 @@ export function outcomes({ api = ghApi, source, ref }) {
   const { records, unreadable } = readRecords(api);
   const overrides = readOverrides(api);
   const last = new Map(records.map((r) => [r.pr, r]));
-  const left = { 'no-record': 0, 'not-passed': 0, unreadable: unreadable + overrides.unreadable };
+  const left = { 'no-record': 0, 'not-passed': 0, 'no-model': 0, unreadable: unreadable + overrides.unreadable };
 
-  const later = propose({ source, ref, clean: 0 }).cases;
-  const named = new Set(later.map((c) => c.source.pr));
+  const { cases: later, named } = propose({ source, ref, clean: 0 });
   const byHead = new Map();
   for (const c of later) {
     const record = last.get(c.source.pr);
     if (!record) left['no-record'] += 1;
     else if (record.verdict !== 'pass') left['not-passed'] += 1;
+    // a head no model looked at is no fault the reviewer missed
+    else if (record.finder?.skipped) left['no-model'] += 1;
     else byHead.set(record.head, { ...c, source: { ...c.source, record: record.issue } });
   }
 
@@ -100,7 +101,7 @@ export function outcomes({ api = ghApi, source, ref }) {
   // newest first, so the latest run of a head speaks for it
   for (const record of [...records].reverse()) {
     const said = judged(record, overrides.found);
-    if (!said || byHead.has(record.head) || missed.has(record.pr) || (said.label === 'clean' && named.has(record.pr))) continue;
+    if (!said || (said.label === 'faulty' && record.finder?.skipped) || byHead.has(record.head) || missed.has(record.pr) || (said.label === 'clean' && named.has(record.pr))) continue;
     byHead.set(record.head, { label: said.label, base: record.base, head: record.head, confirmed: false, source: { kind: said.kind, pr: record.pr, record: record.issue } });
   }
 

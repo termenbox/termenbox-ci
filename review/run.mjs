@@ -51,14 +51,14 @@ function passesFor(change, rules) {
   }
 }
 
-/** The file `path` of the replay's rules commit, else of the base; null where there is none. */
-function trusted(path, change, gitDir, rulesTip) {
-  if (!rulesTip) return change.read(change.base, path);
-  try {
-    return execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return null;
-  }
+/** The file `path` of commit `tip`; null where there is none. One that is there and cannot be read throws. */
+export function fileAt(gitDir, tip, path) {
+  const git = (...args) => execFileSync('git', ['--git-dir', gitDir, '--literal-pathspecs', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] });
+  const entry = git('ls-tree', '--full-tree', tip, '--', path);
+  if (!entry) return null;
+  // a directory, a symlink or a submodule is no file to read
+  if (!entry.startsWith('100')) throw new Error('review: not a file');
+  return git('cat-file', 'blob', `${tip}:${path}`);
 }
 
 /**
@@ -91,8 +91,8 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
   const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
-  const paths = mapped(trusted(MAP, change, gitDir, rulesTip), change.changed);
-  const asking = choose(lessons ?? parse(trusted(LESSONS, change, gitDir, rulesTip)), change.changed);
+  const paths = mapped(fileAt(gitDir, rulesTip ?? change.base, MAP), change.changed);
+  const asking = choose(lessons ?? parse(fileAt(gitDir, rulesTip ?? change.base, LESSONS)), change.changed);
   const ids = asking.map((l) => l.id);
   // only a lesson that was shown can be named
   const known = ({ lesson, ...f }) => (ids.includes(lesson) ? { ...f, lesson } : f);

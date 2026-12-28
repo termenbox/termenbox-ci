@@ -104,7 +104,8 @@ const source = (() => {
   const held = commit({ 'src/c.js': 'HELD_BUG\n' });
   const tip = commit(RULES);
   const one = (label, base, head, more) => ({ label, base, head, confirmed: true, source: { kind: 'x' }, ...more });
-  return { dir, tip, bug, held, cases: [one('faulty', first, bug), one('clean', bug, clean), one('faulty', clean, held, { heldOut: true })] };
+  const merged = commit({ [LESSONS]: file(lesson('merged')) });
+  return { dir, tip, merged, bug, held, cases: [one('faulty', first, bug), one('clean', bug, clean), one('faulty', clean, held, { heldOut: true })] };
 })();
 
 /**
@@ -128,14 +129,14 @@ function model() {
   return { makeClient: async () => ({ messages: { stream } }) };
 }
 
-async function batch(lessons, { limit = '50', current } = {}) {
+async function batch(lessons, { limit = '50', current, rules = source.tip } = {}) {
   const dir = mkdtempSync(join(root, 'accept-'));
   writeFileSync(join(dir, 'batch.json'), file(...lessons));
   writeFileSync(join(dir, 'cases.json'), JSON.stringify({ cases: source.cases }));
   if (current) writeFileSync(join(dir, 'current.json'), file(...current));
   const m = model();
   const said = [];
-  const argv = ['--batch', join(dir, 'batch.json'), '--cases', join(dir, 'cases.json'), '--source', source.dir, '--rules', source.tip, '--out', join(dir, 'out'), '--limit', limit, ...(current ? ['--lessons', join(dir, 'current.json')] : [])];
+  const argv = ['--batch', join(dir, 'batch.json'), '--cases', join(dir, 'cases.json'), '--source', source.dir, '--rules', rules, '--out', join(dir, 'out'), '--limit', limit, ...(current ? ['--lessons', join(dir, 'current.json')] : [])];
   const code = await accept(argv, { ANTHROPIC_API_KEY: KEY }, { makeClient: m.makeClient, say: (l) => said.push(l) });
   const json = (name) => (code === 0 ? JSON.parse(readFileSync(join(dir, 'out', name), 'utf8')) : null);
   return { code, said, result: json('acceptance.json'), lessons: json('lessons.json')?.lessons.map((l) => l.id) };
@@ -156,7 +157,10 @@ test('a lesson that misses its source case is rejected, and one that adds a clea
 const played = (cases, asked, outcome) => async (lessons) => {
   const ids = lessons.map((l) => l.id);
   asked.push(ids);
-  return cases.flatMap((c, i) => [1, 2, 3].map(() => ({ case: i + 1, lessons: ids, outcome: outcome(c, ids) })));
+  return cases.flatMap((c, i) => [1, 2, 3].map(() => {
+    const got = outcome(c, ids);
+    return { case: i + 1, lessons: ids, ...(typeof got === 'string' ? { outcome: got } : got) };
+  }));
 };
 
 test('a held-out case produces no lesson, and nothing is replayed for it', async () => {
@@ -175,6 +179,68 @@ test('a replay cut short by the spend limit accepts nothing', async () => {
   const { code, said } = await batch([proposed('catch')], { limit: '0.3' });
   assert.equal(code, 1);
   assert.deepEqual(said, ['accept: stopped at the spend limit']);
+});
+
+test('without a lessons file the merged lessons are replayed and kept', async () => {
+  const { code, lessons } = await batch([proposed('catch')], { rules: source.merged });
+  assert.equal(code, 0);
+  assert.deepEqual(lessons, ['merged', 'catch']);
+});
+
+test('a map or lessons file the base holds but cannot be read stops the review', async () => {
+  for (const path of [LESSONS, '.github/review-context.json']) {
+    const { code, sent } = await finder({ [`${path}/x`]: '1\n', 'src/a.js': '1\n' }, { 'src/a.js': '2\n' });
+    assert.deepEqual([code, sent.length], [1, 0], path);
+  }
+});
+
+test('a lesson without an id or with a count that is no count cannot be used', () => {
+  for (const more of [{ id: undefined }, { confirmed: '9' }, { shown: -1 }, { refuted: 1.5 }]) assert.throws(() => parse(file(lesson('a', more))), JSON.stringify(more));
+});
+
+test('a batch brings no counts of its own', async () => {
+  const got = await judgeBatch({ batch: [proposed('a', { confirmed: 999, shown: 9, refuted: 1 })], current: [], cases: source.cases, play: played(source.cases, [], (c) => (c.label === 'faulty' ? 'block' : 'pass')) });
+  assert.deepEqual(got.accepted, [proposed('a')]);
+});
+
+test('a lesson whose catch is a security hold is accepted, and a security hold on a clean case is an added stop', async () => {
+  const hold = { outcome: 'hold', why: 'security' };
+  const caught = await judgeBatch({ batch: [proposed('a')], current: [], cases: source.cases, play: played(source.cases, [], (c) => (c.label === 'faulty' ? hold : 'pass')) });
+  assert.deepEqual(caught.accepted.map((l) => l.id), ['a']);
+  const noisy = await judgeBatch({ batch: [proposed('a')], current: [], cases: source.cases, play: played(source.cases, [], (c, ids) => (c.label === 'faulty' || ids.includes('a') ? hold : 'pass')) });
+  assert.deepEqual(noisy.rejected, { a: 'adds-block' });
+});
+
+test('nothing is accepted without a clean case and a held-out faulty case to check it on', async () => {
+  for (const [drop, why] of [['clean', 'no-clean-case'], ['held', 'no-held-case']]) {
+    const cases = source.cases.filter((c) => (drop === 'clean' ? c.label !== 'clean' : !c.heldOut));
+    const asked = [];
+    const got = await judgeBatch({ batch: [proposed('a')], current: [], cases, play: played(cases, asked, () => 'block') });
+    assert.deepEqual([got.accepted, got.rejected, asked], [[], { a: why }, []]);
+  }
+});
+
+test('nothing is accepted on a missing reading of a clean or held-out case', async () => {
+  const good = (c) => (c.label === 'faulty' ? 'block' : 'pass');
+  for (const hit of [(c) => c.label === 'clean', (c) => c.heldOut === true]) {
+    for (const outcome of ['no-verdict', 'failed', 'not-reviewed']) {
+      // in the baseline
+      const asked = [];
+      const base = await judgeBatch({ batch: [proposed('a')], current: [], cases: source.cases, play: played(source.cases, asked, (c) => (hit(c) ? outcome : good(c))) });
+      assert.deepEqual([base.rejected, asked.length], [{ a: 'no-reading' }, 1], outcome);
+      if (outcome === 'not-reviewed') continue;
+      // with the lesson
+      const got = await judgeBatch({ batch: [proposed('a')], current: [], cases: source.cases, play: played(source.cases, [], (c, ids) => (hit(c) && ids.length ? outcome : good(c))) });
+      assert.deepEqual([got.accepted, got.rejected], [[], { a: 'no-reading' }], outcome);
+    }
+  }
+});
+
+test('a held-out clean case selects no lesson of a batch', async () => {
+  const cases = [...source.cases, { ...source.cases[1], head: 'e'.repeat(40), heldOut: true }];
+  const outcome = (c, ids) => (c.label === 'faulty' || (c.heldOut && ids.includes('b')) ? 'block' : 'pass');
+  const got = await judgeBatch({ batch: [proposed('a'), proposed('b')], current: [], cases, play: played(cases, [], outcome) });
+  assert.deepEqual([got.accepted, got.rejected], [[], { a: 'adds-block', b: 'adds-block' }]);
 });
 
 const NOW = Date.parse('2026-12-01');

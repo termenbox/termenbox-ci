@@ -18,7 +18,9 @@ const UNMATCHED = 90 * 86_400_000;
 const JUDGED = 10;
 
 const strings = (x) => Array.isArray(x) && x.length > 0 && x.every((s) => typeof s === 'string' && s !== '');
-const usable = (l) => /^[a-z0-9-]+$/.test(l?.id) && strings(l.paths) && strings(l.sources) && typeof l.question === 'string' && /^[^\r\n]{1,300}$/.test(l.question) && !Number.isNaN(Date.parse(l.added));
+const COUNTS = ['shown', 'confirmed', 'refuted'];
+const counted = (l) => COUNTS.every((k) => l[k] === undefined || (Number.isInteger(l[k]) && l[k] >= 0));
+const usable = (l) => typeof l?.id === 'string' && /^[a-z0-9-]+$/.test(l.id) && counted(l) && strings(l.paths) && strings(l.sources) && typeof l.question === 'string' && /^[^\r\n]{1,300}$/.test(l.question) && !Number.isNaN(Date.parse(l.added));
 
 /** The lessons of the file `text`; none without a file. A file that cannot be used throws. */
 export function parse(text) {
@@ -27,6 +29,9 @@ export function parse(text) {
   if (!Array.isArray(lessons) || !lessons.every(usable) || new Set(lessons.map((l) => l.id)).size < lessons.length) throw new Error('lessons: the file cannot be used');
   return lessons;
 }
+
+/** `lesson` without its counts: a proposed one has none but what the run records give it. */
+export const uncounted = (lesson) => Object.fromEntries(Object.entries(lesson).filter(([k]) => !COUNTS.includes(k)));
 
 /** The lessons one review is shown: those whose paths change, the most often confirmed first. */
 export const choose = (lessons, changed) => lessons.filter((l) => matches(l.paths, changed)).sort((a, b) => (b.confirmed ?? 0) - (a.confirmed ?? 0)).slice(0, SHOWN);

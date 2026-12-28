@@ -50,15 +50,16 @@ const source = (() => {
 })();
 
 /** A model: finds the planted line, and the referee confirms it except in the reviews `refutes` names. */
-function model({ refutes = () => false, fail = false } = {}) {
+function model({ refutes = () => false, fail = false, security = false, noisy = false, during = () => {} } = {}) {
   const seen = [];
   let referees = 0;
   const stream = (request) => {
     seen.push(request);
     const asked = JSON.parse(request.messages[0].content);
     const finder = !!request.output_config.format.schema.properties.findings;
+    during(finder);
     const bug = asked.diff.includes('PRIVATE_BUG');
-    const found = bug ? [{ severity: 'important', security: false, file: 'src/secret-name.js', line: 1, failure: 'PRIVATE_WORDS' }] : [];
+    const found = bug || (noisy && finder) ? [{ severity: 'important', security, file: bug ? 'src/secret-name.js' : 'src/other.js', line: 1, failure: 'PRIVATE_WORDS' }] : [];
     let value = { findings: found };
     if (!finder) {
       const refuted = bug && refutes(++referees);
@@ -152,17 +153,44 @@ test('a request that fails is charged at its worst case and gives no verdict', a
   const { report, log } = await run({ runs: '1' }, { makeClient: model({ fail: true }).makeClient });
   assert.deepEqual(report.results.map((r) => r.outcome), ['no-verdict', 'no-verdict']);
   assert.ok(report.spent > 0.64 && report.spent <= 20);
+  // no reading: in no rate, and no miss
+  for (const label of ['faulty', 'clean']) assert.equal(report.summary.referee[label].blocked.n, 0);
+  assert.deepEqual(report.naming, { needsPerson: 0, missed: 0 });
+  assert.match(log, /no verdict: 2 reviews/);
   assert.doesNotMatch(log, PRIVATE);
 });
 
 test('held-out cases run only when asked for, and a case that cannot be reviewed enters no rate', async () => {
   const cases = [{ ...source.cases[0], heldOut: true }, source.cases[1], { ...source.cases[1], head: 'f'.repeat(40) }];
   const tune = await run({ runs: '1' }, { makeClient: model().makeClient }, cases);
-  assert.deepEqual(tune.report.results.map((r) => [r.case, r.outcome]), [[2, 'pass'], [3, 'not-reviewed']]);
+  assert.deepEqual(tune.report.results.map((r) => [r.case, r.outcome]), [[2, 'pass'], [3, 'failed']]);
+  assert.equal(tune.code, 1);
   assert.equal(tune.report.summary.referee.clean.blocked.n, 1);
-  assert.match(tune.log, /not reviewed: 1/);
+  assert.match(tune.log, /failed: 1 reviews crashed/);
   const held = await run({ runs: '1', part: 'held' }, { makeClient: model().makeClient }, cases);
   assert.deepEqual(held.report.results.map((r) => [r.case, r.outcome]), [[1, 'block']]);
+});
+
+test('a change no model looks at is not reviewed, which is no crash', async () => {
+  const cases = [{ ...source.cases[1], base: source.cases[1].head }];
+  const { code, report } = await run({ runs: '1' }, { makeClient: model().makeClient }, cases);
+  assert.deepEqual([code, report.failed, report.results.map((r) => r.outcome)], [0, 0, ['not-reviewed']]);
+});
+
+test('a referee that crashes is a failed review, not a missing verdict', async () => {
+  const { out, argv } = args({ runs: '1' }, [source.cases[0]]);
+  // its record cannot be written
+  const m = model({ during: (finder) => { if (finder) mkdirSync(join(out, 'run1', 'case1', 'referee.json'), { recursive: true }); } });
+  assert.equal(await main(argv, { ANTHROPIC_API_KEY: KEY }, { say: () => {}, makeClient: m.makeClient }), 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')).results.map((r) => r.outcome), ['failed']);
+});
+
+test('a hold for a security finding stops a change: a catch on a faulty case, a false stop on a clean one', async () => {
+  const { code, report } = await run({ runs: '1' }, { makeClient: model({ security: true, noisy: true }).makeClient });
+  assert.equal(code, 0);
+  assert.deepEqual(report.results.map((r) => r.outcome), ['hold', 'hold']);
+  for (const mode of ['referee', 'finderOnly']) for (const label of ['faulty', 'clean']) assert.equal(report.summary[mode][label].blocked.rate, 1, `${mode} ${label}`);
+  assert.deepEqual(report.naming, { needsPerson: 1, missed: 0 });
 });
 
 test('the interval is Wilson at 95 percent', () => {

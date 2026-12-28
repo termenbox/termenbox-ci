@@ -40,13 +40,14 @@ export function classifyNode({ status, output }) {
 }
 
 /** The same from vitest's JSON report over one file. */
-export function classifyVitest(report) {
+export function classifyVitest(report, status = 0) {
   const suites = report?.testResults ?? [];
   const tests = suites.flatMap((s) => s.assertionResults ?? []);
   const failed = tests.filter((t) => t.status === 'failed');
   if (failed.some((t) => !MISSING.test((t.failureMessages ?? []).join('\n')))) return 'bites';
   if (failed.length || suites.some((s) => s.status === 'failed')) return 'unknown';
-  return tests.some((t) => t.status === 'passed') ? 'passes' : 'unknown';
+  // a run that failed outside its assertions (an unhandled error, a hook, a timeout) has not passed
+  return status === 0 && tests.some((t) => t.status === 'passed') ? 'passes' : 'unknown';
 }
 
 export function noteOf(results) {
@@ -67,15 +68,17 @@ function runFile(root, path, timeout) {
   const text = readFileSync(join(root, path), 'utf8');
   const env = { ...process.env, CI: 'true' };
   delete env.NODE_TEST_CONTEXT; // set inside a `node --test` run; the inner run would report to it
+  // the files by which a step writes to the run: nothing of a test belongs in them
+  for (const name of ['GITHUB_STEP_SUMMARY', 'GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_PATH']) delete env[name];
   const opts = { env, encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 1 << 26 };
   if (/from\s+['"]vitest['"]/.test(text)) {
     const bin = join('node_modules', '.bin', 'vitest');
     const cwd = above(root, path, bin);
     const out = join(process.env.RUNNER_TEMP || tmpdir(), `new-tests-${process.pid}.json`);
     rmSync(out, { force: true });
-    spawnSync(join(cwd, bin), ['run', relative(cwd, join(root, path)), '--reporter=json', `--outputFile=${out}`], { ...opts, cwd });
+    const { status } = spawnSync(join(cwd, bin), ['run', relative(cwd, join(root, path)), '--reporter=json', `--outputFile=${out}`], { ...opts, cwd });
     try {
-      return classifyVitest(JSON.parse(readFileSync(out, 'utf8')));
+      return classifyVitest(JSON.parse(readFileSync(out, 'utf8')), status);
     } catch {
       return 'unknown';
     } finally {

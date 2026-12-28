@@ -39,6 +39,8 @@ sha[2] = commit('feat: two (#2)', { 'b.js': '1\n' });
 sha[3] = commit('feat: three (#3)', { 'c.js': '1\n' });
 sha[4] = commit('fix: again (#4)\n\nRe-fixes: #1, #2', { 'a.js': '2\n' });
 sha[5] = commit('Revert "feat: three (#3)" (#5)', { 'c.js': '0\n' });
+sha[6] = commit('docs: six (#6)', { 'd.md': '1\n' });
+commit('fix: six (#7)\n\nRe-fixes: #6', { 'd.md': '2\n' });
 
 /** A stand-in for the private review repo; it takes what the harness writes and hands it back. */
 function review() {
@@ -99,13 +101,13 @@ test('a later fix of a change that was not passed, or has no record, is no misse
 
 test('the wrong mark gives a clean candidate for a block or hold and a faulty one for a pass', () => {
   const r = review();
-  for (const [pr, verdict] of [[6, 'block'], [7, 'hold'], [8, 'pass'], [9, 'block']]) {
+  for (const [pr, verdict] of [[20, 'block'], [7, 'hold'], [8, 'pass'], [9, 'block']]) {
     const issue = r.record(pr, verdict);
     if (pr !== 9) issue.labels.push({ name: WRONG });
   }
   const { cases } = run(r);
   assert.deepEqual(cases.map((c) => [c.label, c.head, c.confirmed, c.source]), [
-    ['clean', HEAD(6), false, { kind: 'review-wrong', pr: 6, record: 1 }],
+    ['clean', HEAD(20), false, { kind: 'review-wrong', pr: 20, record: 1 }],
     ['clean', HEAD(7), false, { kind: 'review-wrong', pr: 7, record: 2 }],
     ['faulty', HEAD(8), false, { kind: 'review-wrong', pr: 8, record: 3 }],
   ]);
@@ -113,10 +115,10 @@ test('the wrong mark gives a clean candidate for a block or hold and a faulty on
 
 test('a finding the referee refuted on a passed head is a clean candidate, a fixed one is not', () => {
   const r = review();
-  r.record(6, 'pass', { closed: [{ id: 'a', how: 'refuted', head: HEAD(6) }] });
+  r.record(20, 'pass', { closed: [{ id: 'a', how: 'refuted', head: HEAD(20) }] });
   r.record(7, 'pass', { closed: [{ id: 'a', how: 'fixed', head: HEAD(7) }] });
   r.record(8, 'block', { closed: [{ id: 'a', how: 'refuted', head: HEAD(8) }] });
-  assert.deepEqual(run(r).cases, [{ label: 'clean', base: sha.root, head: HEAD(6), confirmed: false, source: { kind: 'refuted', pr: 6, record: 1 } }]);
+  assert.deepEqual(run(r).cases, [{ label: 'clean', base: sha.root, head: HEAD(20), confirmed: false, source: { kind: 'refuted', pr: 20, record: 1 } }]);
 });
 
 test('a change a later fix names is never proposed as clean', () => {
@@ -126,33 +128,48 @@ test('a change a later fix names is never proposed as clean', () => {
   assert.deepEqual(run(r).cases.map((c) => [c.label, c.source.kind, c.source.pr]), [['faulty', 're-fix', 2]]);
 });
 
+test('a change a later fix names is not clean though no case is made of it', () => {
+  const r = review();
+  r.record(6, 'block').labels.push({ name: WRONG });
+  assert.deepEqual(run(r).cases, []);
+});
+
+test('a head no model looked at is no missed fault', () => {
+  const r = review();
+  r.record(1, 'pass', { finder: { skipped: 'hard-stop' } });
+  r.record(8, 'pass', { finder: { skipped: 'docs-only' } }).labels.push({ name: WRONG });
+  const { cases, left } = run(r);
+  assert.deepEqual(cases, []);
+  assert.equal(left['no-model'], 1);
+});
+
 test('an owner override in the findings store is a wrong-block candidate', () => {
   const r = review();
   const out = mkdtempSync(join(root, 'job-'));
   const seats = (seat) => [{ seat, ok: true }];
   const finding = { severity: 'important', security: false, file: 'a.js', line: 1, failure: 'x' };
-  writeFileSync(join(out, 'finder.json'), JSON.stringify({ pr: 6, base: sha.root, head: sha[1], changed: ['a.js'], passes: 1, seats: seats('finder'), findings: [finding] }));
+  writeFileSync(join(out, 'finder.json'), JSON.stringify({ pr: 20, base: sha.root, head: sha[1], changed: ['a.js'], passes: 1, seats: seats('finder'), findings: [finding] }));
   writeFileSync(join(out, 'referee.json'), JSON.stringify({ head: sha[1], storeRead: true, seats: seats('referee'), answers: [], items: [] }));
-  assert.equal(post({ REVIEW_PR: '6', REVIEW_OUT: out, REVIEW_GIT_DIR: join(dir, '.git'), RUNNER_TEMP: out }, { api: r.api, say: () => {} }), 0);
+  assert.equal(post({ REVIEW_PR: '20', REVIEW_OUT: out, REVIEW_GIT_DIR: join(dir, '.git'), RUNNER_TEMP: out }, { api: r.api, say: () => {} }), 0);
   const [store] = r.issues;
   const state = JSON.parse(store.body.slice(store.body.indexOf('```json\n') + 8, store.body.lastIndexOf('\n```')));
   assert.equal(state.open.length, 1);
-  const cleared = clear(state.open, { head: sha[1], attestation: 'merge 6' });
+  const cleared = clear(state.open, { head: sha[1], attestation: 'merge 20' });
   r.api('PATCH', 'repos/termenbox/termenbox-security/issues/1', { body: `\`\`\`json\n${JSON.stringify({ ...state, ...cleared })}\n\`\`\`` });
-  r.record(6, 'block', { head: sha[1] });
-  assert.deepEqual(run(r).cases, [{ label: 'clean', base: sha.root, head: sha[1], confirmed: false, source: { kind: 'override', pr: 6, record: 2 } }]);
+  r.record(20, 'block', { head: sha[1] });
+  assert.deepEqual(run(r).cases, [{ label: 'clean', base: sha.root, head: sha[1], confirmed: false, source: { kind: 'override', pr: 20, record: 2 } }]);
 });
 
 test('a record of several parts is read whole, past other comments; a damaged or partial one is counted', () => {
   const r = review();
-  const long = r.record(6, 'block', { why: 'y'.repeat(130_000) });
+  const long = r.record(20, 'block', { why: 'y'.repeat(130_000) });
   assert.equal(long.texts.length, 2);
   long.texts.push('the owner says why it was wrong');
   long.labels.push({ name: WRONG });
   r.record(7, 'block').body = '```json\n{\n```';
   r.record(8, 'block').labels.push({ name: 'review-record-partial' }, { name: WRONG });
   const { cases, left } = run(r);
-  assert.deepEqual(cases.map((c) => c.source.pr), [6]);
+  assert.deepEqual(cases.map((c) => c.source.pr), [20]);
   assert.equal(left.unreadable, 2);
 });
 
@@ -163,7 +180,7 @@ test('the command writes the candidates to the named file, prints counts and onl
   const out = join(root, 'cases.json');
   const said = [];
   assert.equal(main(['--source', dir, '--ref', 'HEAD', '--out', out], { api: r.api, say: (l) => said.push(l) }), 0);
-  assert.deepEqual(said, ['faulty 1, clean 0, left out: no-record 2, not-passed 0, unreadable 0']);
+  assert.deepEqual(said, ['faulty 1, clean 0, left out: no-record 2, not-passed 0, no-model 0, unreadable 0']);
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).cases.length, 1);
   assert.deepEqual(r.writes, []);
   assert.equal(main(['--out', out], { api: r.api, say: (l) => said.push(l) }), 1);
