@@ -15,7 +15,7 @@ import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
 import { redact } from './verdict.mjs';
 
-const SOURCE = 'termenbox/termenbox-source';
+export const SOURCE = 'termenbox/termenbox-source';
 const provider = JSON.parse(readFileSync(new URL('./provider.json', import.meta.url), 'utf8'));
 
 /** Start times of the reviews so far, from this workflow's run list; every attempt of a run is one. */
@@ -40,17 +40,20 @@ const sentOf = ({ system, messages }) => ({ system: redact(system), message: red
 const open = (pr, gitDir, work) => openChange({ gitDir, scratch: work, baseTip: baseTip(pr, gitDir), head: pr?.head?.sha });
 
 /** Passes the size asks for, by the tiers the base records; a size it cannot tell takes two. */
-function passesFor(change) {
+function passesFor(change, rules) {
   try {
-    const { small } = JSON.parse(change.read(change.base, '.github/process.json')).auto_land.size;
+    const { small } = JSON.parse(rules).auto_land.size;
     return change.lines <= small.lines && change.entries.length <= small.files ? 1 : 2;
   } catch {
     return 2;
   }
 }
 
-/** The finder's record, or `{ refused }` before any model call. */
-export async function finderStage({ pr, gitDir, work, starts, now, client, key }) {
+/**
+ * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
+ * the rules of that commit, not of its own base. The live job gives none.
+ */
+export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
   // a field that cannot be read refuses as the bad value does
   // merged ones are reviewed by hand, to price a review
@@ -61,7 +64,7 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const record = { pr: pr.number, head: change.head, base: change.base, changed: change.changed, deleted: change.entries.filter((e) => e.status === 'D').map((e) => e.path), nonText: change.entries.filter((e) => !e.text).map((e) => e.path) };
   let scope;
   try {
-    scope = outOfScope({ pr, tip: baseTip(pr, gitDir), change, gitDir, work });
+    scope = outOfScope({ pr, tip: rulesTip ?? baseTip(pr, gitDir), change, gitDir, work });
   } catch {
     return { refused: 'hard-stop-unreadable' };
   }
@@ -74,7 +77,7 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
   const { intentText, asked, left } = chooseIntent(change, pr.head.ref);
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
-  const passes = passesFor(change);
+  const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
   let leaked = false;
   let sent;
   const results = await Promise.all(Array.from({ length: passes }, async () => {
@@ -129,7 +132,7 @@ function storedFindings(path, pr) {
 }
 
 /** One stage from the job's environment; returns the exit code. `makeClient` is replaced in tests. */
-export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now() } = {}) {
+export async function main(stage, env = process.env, { makeClient = createClient, say = console.log, now = Date.now(), rulesTip } = {}) {
   let work;
   try {
     const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -141,7 +144,7 @@ export async function main(stage, env = process.env, { makeClient = createClient
     if (!common.key || common.key.length < 16) { say('review: refused (no-key)'); return 1; }
     let record;
     if (stage === 'finder') {
-      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now });
+      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip });
     } else if (stage === 'referee') {
       const finder = json(join(out, 'finder.json'));
       if (finder.skipped) { say('review: skipped'); return 0; }
