@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { ask, createClient, startReview } from './anthropic.mjs';
 import { chooseIntent, covered, diffText, openChange } from './change.mjs';
 import { outOfScope } from './hardstop.mjs';
+import { mapped, MAP, readContext } from './learn/context.mjs';
 import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
 import { redact } from './verdict.mjs';
@@ -49,6 +50,16 @@ function passesFor(change, rules) {
   }
 }
 
+/** The context map of the replay's rules commit, else of the base; null where there is none. */
+function contextMap(change, gitDir, rulesTip) {
+  if (!rulesTip) return change.read(change.base, MAP);
+  try {
+    return execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:${MAP}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
  * the rules of that commit, not of its own base. The live job gives none.
@@ -78,13 +89,15 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
   const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
+  const paths = mapped(contextMap(change, gitDir, rulesTip), change.changed);
   let leaked = false;
   let sent;
   const results = await Promise.all(Array.from({ length: passes }, async () => {
     const reader = createReader(trees);
-    const request = finderRequest({ reader, changed: change.changed, diff, intentText });
-    sent ??= sentOf(request);
     const calls = [];
+    const alsoRead = readContext({ reader, probe: createReader(trees), calls, paths });
+    const request = finderRequest({ reader, changed: change.changed, diff, intentText, alsoRead });
+    sent ??= sentOf(request);
     const from = Date.now();
     const answer = await ask({ client, provider, dataClass: 'private', run: track(reader.run, calls), ...request });
     const received = reader.received();

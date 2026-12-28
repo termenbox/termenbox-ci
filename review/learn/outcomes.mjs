@@ -29,7 +29,7 @@ const labelled = (api, label) => pages(api, `${ISSUES}?labels=${label}&state=all
 const has = (issue, label) => issue.labels.some((l) => l.name === label);
 
 /** The records, oldest first, and how many cannot be used. */
-function readRecords(api) {
+export function readRecords(api) {
   const records = [];
   let unreadable = 0;
   for (const issue of labelled(api, RECORD).sort((a, b) => a.number - b.number)) {

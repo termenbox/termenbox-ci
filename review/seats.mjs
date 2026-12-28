@@ -145,9 +145,10 @@ function system(seat, reader, brief) {
 // JSON, so that nothing in a diff can close its field and pose as another
 const user = (parts) => [{ role: 'user', content: JSON.stringify(parts) }];
 
-/** What one finder pass is asked. It takes nothing the author says about the change. `brief` is a path in the base. */
-export function finderRequest({ reader, brief, changed, diff, intentText = '' }) {
-  return { system: system('finder', reader, brief), messages: user({ changed, diff, intent: intentText }), tools: TOOLS, schema: FINDINGS_SCHEMA };
+/** What one finder pass is asked. It takes nothing the author says about the change. `brief` is a path in the base, `alsoRead` the
+ * files the base's context map asks for. */
+export function finderRequest({ reader, brief, changed, diff, intentText = '', alsoRead = [] }) {
+  return { system: system('finder', reader, brief), messages: user({ changed, diff, intent: intentText, ...(alsoRead.length ? { alsoRead } : {}) }), tools: TOOLS, schema: FINDINGS_SCHEMA };
 }
 
 // what makes a finding the same one when it is raised again
