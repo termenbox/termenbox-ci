@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test, { after } from 'node:test';
 
 import { main as post } from './post.mjs';
-import { assemble, cost, hunks, main, place } from './records.mjs';
+import { assemble, build, cost, hunks, main, place, save } from './records.mjs';
 import { main as stage } from './run.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'records-test-'));
@@ -37,34 +37,41 @@ const base = commit({ ...flow, 'changed.js': lines(60), 'read.js': lines(60), 'u
 const head = commit({ 'changed.js': lines(60, { 5: `const k = '${SHAPED}';` }) });
 
 /** A finder that reads lines 1 to 20 of `read.js` and raises `finding`; a referee that marks each finding `mark`. */
-function model(finding, mark) {
+function model(finding, mark, { look = { name: 'read_file', input: { side: 'head', path: './read.js', from: 1, to: 20 } }, reply, fail } = {}) {
   return {
     messages: {
       stream(request) {
         const finder = !!request.output_config.format.schema.properties.findings;
         const usage = { input_tokens: 1000, output_tokens: 100 };
-        const call = { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: 't1', name: 'read_file', input: { side: 'head', path: 'read.js', from: 1, to: 20 } }] };
+        const call = { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: 't1', ...look }] };
         const given = finder ? [] : JSON.parse(request.messages[0].content).findings;
         const value = finder ? { findings: finding ? [finding] : [] } : { answers: given.map((f) => ({ id: f.id, mark, cite: { file: f.file, line: f.line } })), items: [] };
-        const done = { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: JSON.stringify(value) }] };
-        return { finalMessage: async () => (request.messages.length === 1 ? call : done) };
+        const done = { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: (finder ? reply : undefined) ?? JSON.stringify(value) }] };
+        return {
+          finalMessage: async () => {
+            if (request.messages.length === 1) return call;
+            if (finder && fail) throw Object.assign(new Error('x'), { status: 500 });
+            return done;
+          },
+        };
       },
     },
   };
 }
 
 /** The three jobs over one change, and the record read back from the review repo. */
-async function review(finding, mark) {
+async function review(finding, mark, how) {
   const dir = mkdtempSync(join(root, 'job-'));
   const out = join(dir, 'out');
   const pr = { number: 7, state: 'open', draft: false, user: { login: 'agent[bot]' }, base: { sha: base, ref: 'develop' }, head: { sha: head, ref: 'x', repo: { full_name: 'termenbox/termenbox-source' } } };
   writeFileSync(join(dir, 'pr.json'), JSON.stringify(pr));
   writeFileSync(join(dir, 'runs.json'), JSON.stringify({ workflow_runs: [] }));
   const env = { RUNNER_TEMP: dir, REVIEW_PR: '7', REVIEW_OUT: out, REVIEW_PR_FILE: join(dir, 'pr.json'), REVIEW_RUNS_FILE: join(dir, 'runs.json'), REVIEW_GIT_DIR: join(repo, '.git'), ANTHROPIC_API_KEY: KEY, GITHUB_SHA: 'abc' };
-  const io = { say: () => {}, makeClient: async () => model(finding, mark) };
-  assert.equal(await stage('finder', env, io), 0);
+  const io = { say: () => {}, makeClient: async () => model(finding, mark, how) };
+  const failing = how?.reply !== undefined || how?.fail;
+  assert.equal(await stage('finder', env, io), failing ? 1 : 0);
   writeFileSync(join(out, 'stored.json'), JSON.stringify({ pr: 7, open: [] }));
-  assert.equal(await stage('referee', env, io), 0);
+  assert.equal(await stage('referee', env, io), failing ? 1 : 0);
 
   const issues = [];
   const api = (method, path, body) => {
@@ -76,7 +83,7 @@ async function review(finding, mark) {
     else if (method === 'PATCH') Object.assign(issues[number - 1], body);
     return {};
   };
-  assert.equal(post(env, { api, say: () => {} }), 0);
+  assert.equal(post(env, { api, say: () => {} }), failing ? 1 : 0);
   const said = [];
   issues.length = 0;
   assert.equal(main(env, { api, say: (s) => said.push(s) }), 0);
@@ -98,7 +105,8 @@ test('the record holds what each stage was sent, looked at and returned, its cos
   // two finder passes and the referee, each two requests
   assert.equal(record.usd, 6 * cost({ input_tokens: 1000, output_tokens: 100 }));
   assert.ok(record.ms >= 0 && record.finder.seats.every((s) => Number.isInteger(s.ms)));
-  assert.ok(!text.includes(SHAPED) && !text.includes(KEY));
+  assert.ok(!text.includes(SHAPED));
+  assert.deepEqual(record.incomplete, []);
 });
 
 test('a missed fault is placed at its stage from the record', async () => {
@@ -121,8 +129,78 @@ test('the price of each kind of token, and the line ranges of a patch', () => {
   assert.deepEqual(hunks('@@ -1,3 +1,4 @@\n@@ -9 +10,0 @@\n'), { base: [[1, 3], [9, 9]], head: [[1, 4]] });
 });
 
-test('a run in which no stage ran leaves no record', () => {
+test('a finder that failed did not receive the code, and the record keeps its cost and is marked', async () => {
+  const { record } = await review(undefined, undefined, { fail: true });
+  assert.equal(place(record, { file: 'read.js', line: 12 }), 'not-received');
+  assert.equal(place(record, { file: 'changed.js', line: 5 }), 'not-received');
+  assert.deepEqual(record.incomplete, ['finder', 'referee']);
+  assert.ok(record.usd > 0);
+});
+
+test('a reply that cannot be used is kept', async () => {
+  for (const reply of ['not json {', '{"other":1}']) {
+    const { record } = await review(undefined, undefined, { reply });
+    assert.equal(record.finder.seats[0].reply, reply);
+  }
+});
+
+test('a model key in a tool call marks the record leaked and is not stored', async () => {
+  const { record, text } = await review(undefined, undefined, { look: { name: 'search', input: { side: 'head', text: KEY } } });
+  assert.equal(record.finder.leaked, true);
+  assert.equal(record.referee.leaked, true);
+  assert.ok(!text.includes(KEY));
+});
+
+test('a finding with no verdict written is not read as passed', async () => {
+  const { record } = await review(finding(), 'confirmed');
+  const { open, closed, ...unjudged } = record;
+  assert.equal(place(unjudged, { file: 'changed.js', line: 30 }), 'unjudged');
+  assert.equal(place(record, { file: './changed.js', line: 30 }), 'caught');
+});
+
+test('a stage that left nothing readable still leaves a record, marked incomplete', () => {
+  const dir = mkdtempSync(join(root, 'left-'));
+  assert.deepEqual(build(dir, { pr: 7 }).incomplete, ['finder', 'referee', 'verdict']);
+  writeFileSync(join(dir, 'finder.json'), '');
+  writeFileSync(join(dir, 'referee.json'), JSON.stringify({ head, seats: [{ seat: 'referee', ok: true, ms: 5, usage: { output_tokens: 100 } }] }));
+  const record = build(dir, { pr: 7 });
+  assert.deepEqual([record.head, record.ms, record.usd, record.incomplete], [head, 5, cost({ output_tokens: 100 }), ['finder', 'verdict']]);
+});
+
+/** A review repo that keeps one issue; `fail` names the calls it refuses. */
+function store(fail = () => false) {
+  const issue = { comments: [], labels: [] };
+  const api = (method, path, body) => {
+    if (fail(method, path)) throw new Error('boom');
+    if (path.endsWith('/comments')) issue.comments.push(body.body);
+    else if (path.endsWith('/issues')) Object.assign(issue, body);
+    else if (method === 'DELETE') issue.labels = issue.labels.filter((l) => !path.endsWith(`/${l}`));
+    else if (method === 'PATCH') Object.assign(issue, body);
+    return { number: 1 };
+  };
+  return { api, issue };
+}
+
+// an odd offset puts a part boundary inside one of the pairs
+const long = { pr: 7, head, text: `x${'\u{1F600}'.repeat(70_000)}` };
+
+test('a long record goes in parts that split no character, and is marked until all are there', () => {
+  for (const text of [long.text, `x${long.text}`]) {
+    const { api, issue } = store();
+    save(api, { ...long, text });
+    const parts = [issue.body, ...issue.comments];
+    assert.ok(parts.length > 2 && parts.every((p) => p.isWellFormed()));
+    assert.equal(assemble(parts).text, text);
+    assert.deepEqual(issue.labels, ['review-record']);
+  }
+});
+
+test('a write that fails part way is said, and what was written stays marked partial', () => {
+  const dir = mkdtempSync(join(root, 'fail-'));
+  writeFileSync(join(dir, 'finder.json'), JSON.stringify({ head, skipped: 'docs-only', more: long.text }));
+  const { api, issue } = store((method, path) => path.endsWith('/comments'));
   const said = [];
-  assert.equal(main({ REVIEW_PR: '7', REVIEW_OUT: join(root, 'none') }, { api: () => assert.fail('called'), say: (s) => said.push(s) }), 0);
-  assert.deepEqual(said, ['records: none']);
+  assert.equal(main({ REVIEW_PR: '7', REVIEW_OUT: dir }, { api, say: (s) => said.push(s) }), 1);
+  assert.deepEqual(said, ['records: failed']);
+  assert.deepEqual(issue.labels, ['review-record', 'review-record-partial']);
 });

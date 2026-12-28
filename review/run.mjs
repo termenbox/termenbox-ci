@@ -88,10 +88,11 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key }
     const looked = scrub(calls, key);
     leaked ||= looked.leaked;
     const seat = { seat: 'finder', ok: false, received, covered: covered(change.entries, included, received), usage: answer.usage, ms: Date.now() - from, calls: looked.value };
-    if (!answer.ok) return { seat: { ...seat, why: answer.why } };
-    const clean = scrub(answer.value, key);
+    // a reply that cannot be used is kept for the record
+    const clean = scrub(answer.ok ? answer.value : answer.text, key);
     leaked ||= clean.leaked;
-    if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer' } };
+    if (!answer.ok) return { seat: { ...seat, why: answer.why, reply: clean.value } };
+    if (!Array.isArray(clean.value?.findings)) return { seat: { ...seat, why: 'bad-answer', reply: JSON.stringify(clean.value) } };
     return { seat: { ...seat, ok: true }, findings: clean.value.findings };
   }));
   const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
@@ -111,10 +112,10 @@ export async function refereeStage({ finder, pr, gitDir, work, client, key, stor
   const looked = scrub(calls, key);
   const seat = { seat: 'referee', ok: false, received: reader.received(), usage: answer.usage, ms: Date.now() - from, calls: looked.value };
   const record = { head: change.head, sent: sentOf(request), answers: null, items: null, leaked: looked.leaked };
-  if (!answer.ok) return { ...record, seats: [{ ...seat, why: answer.why }] };
-  const { value, leaked } = scrub(answer.value, key);
+  const { value, leaked } = scrub(answer.ok ? answer.value : answer.text, key);
   record.leaked ||= leaked;
-  if (!Array.isArray(value?.answers) || !Array.isArray(value?.items)) return { ...record, seats: [{ ...seat, why: 'bad-answer' }] };
+  if (!answer.ok) return { ...record, seats: [{ ...seat, why: answer.why, reply: value }] };
+  if (!Array.isArray(value?.answers) || !Array.isArray(value?.items)) return { ...record, seats: [{ ...seat, why: 'bad-answer', reply: JSON.stringify(value) }] };
   return { ...record, answers: value.answers, items: value.items, seats: [{ ...seat, ok: true }] };
 }
 
