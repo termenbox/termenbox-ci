@@ -58,7 +58,7 @@ function linesOf(gitDir, base, head) {
 }
 
 /** True while a commit of the pull request carries the trailer that keeps it outside the flow. */
-function exempt({ gitDir, cfg, tip, head, now }) {
+export function exempt({ gitDir, cfg, tip, head, now }) {
   const { skip_trailer: trailer, skip_trailer_until: until } = cfg.auto_land ?? {};
   if (!trailer || !(now.toISOString().slice(0, 10) < until)) return false;
   try {
@@ -91,10 +91,10 @@ function decide({ pr, gitDir, work, cfg, tip, seen }) {
 }
 
 /** A failed API read throws; a change the rules cannot read is a stop. */
-async function stateOf({ api, pr, gitDir, work, cfg, tip, statuses }) {
+export async function stateOf({ api, pr, gitDir, work, cfg, tip, statuses, reviews }) {
   if (pr.head.repo?.full_name !== SOURCE) return { state: 'stop', reason: 'foreign-author' };
   if (pr.base.ref !== 'develop') return { state: 'stop', reason: 'release' };
-  const seen = { contexts: await contextsOf(statuses, api.conclusion), stacked: ((await api.pull(pr.number)).stack?.size ?? 1) > 1 };
+  const seen = { contexts: await contextsOf(statuses, api.conclusion), stacked: ((await api.pull(pr.number)).stack?.size ?? 1) > 1, reviews };
   try {
     return decide({ pr, gitDir, work, cfg, tip, seen });
   } catch {

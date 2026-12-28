@@ -9,7 +9,7 @@ export async function call(token, url, body) {
   return res.json();
 }
 
-async function all(token, url) {
+export async function all(token, url) {
   const out = [];
   for (let page = 1; page <= 20; page++) {
     const got = await call(token, `${url}${url.includes('?') ? '&' : '?'}per_page=100&page=${page}`);

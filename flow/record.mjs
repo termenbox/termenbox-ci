@@ -18,8 +18,8 @@ export async function counts(api, now) {
   return { openPrs: (await api.pulls()).filter((p) => p.draft === false).length, ticks: await api.passes(since) };
 }
 
-/** `'written'`, or `'present'` when the ledger already holds today's. Throws when it cannot be sure the ledger has it. */
-export function heartbeat({ remote, token, work, now, ticks, openPrs, env }) {
+/** The source's ledger script of the base branch, as a function of its arguments. */
+export function sourceLedger({ remote, token, work, env }) {
   const gitDir = join(work, 'source.git');
   bareClone(gitDir, remote, ['refs/heads/develop'], token, ['--depth=1']);
   const dir = join(work, 'code');
@@ -31,7 +31,12 @@ export function heartbeat({ remote, token, work, now, ticks, openPrs, env }) {
   // the script locks inside its state directory and does not make it before the first flush
   mkdirSync(join(state, 'termenbox-ledger'), { recursive: true });
   const child = { ...env, PATH: process.env.PATH, HOME: process.env.HOME, XDG_STATE_HOME: state, LEDGER_BOX: 'ci', LEDGER_OFF: '0' };
-  const ledger = (...args) => execFileSync(process.execPath, [join(dir, 'scripts/ledger.mjs'), ...args], { env: child, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  return (...args) => execFileSync(process.execPath, [join(dir, 'scripts/ledger.mjs'), ...args], { env: child, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+/** `'written'`, or `'present'` when the ledger already holds today's. Throws when it cannot be sure the ledger has it. */
+export function heartbeat({ remote, token, work, now, ticks, openPrs, env }) {
+  const ledger = sourceLedger({ remote, token, work, env });
   const day = now.toISOString().slice(0, 10);
   const today = () => Number(ledger('count', '--repo', '--type', 'sys.heartbeat', '--box', 'ci', '--since', day));
   ledger('flush'); // brings the local clone up to date
