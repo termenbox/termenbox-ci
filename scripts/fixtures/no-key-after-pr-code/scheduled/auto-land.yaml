@@ -1,0 +1,17 @@
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_run:
+    workflows: [PR Ready]
+    types: [completed]
+jobs:
+  gates:
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@abc
+        with:
+          sha: ${{ needs.pick.outputs.sha }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+      - run: sh scripts/land.sh 1
+      - uses: termenbox/termenbox-ci/.github/actions/app-token@abc
+        with:
+          app-key: ${{ secrets.RECORDER_APP_KEY }}

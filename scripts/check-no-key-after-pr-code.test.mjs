@@ -99,3 +99,29 @@ test("a job marker sits on its own comment line under the header", () => {
   assert.deepEqual(optOuts(w), ["job j"]);
   assert.equal(problems(w.replace("    # no-key-check: runs on a push only\n", "")).length, 1);
 });
+
+// The ready flow's scheduled and chained workflow hands a job the pull request by the commit it checks out (the lander's gates job).
+const lander = readFileSync(new URL("../.github/workflows/auto-land.yaml", import.meta.url), "utf8");
+const gatesRun = "      - name: The gates of land.sh on the pull request's tree\n";
+test("the scheduled fixture fails: another app's secret after pull request code", () => {
+  const p = problems(readFileSync(fx("scheduled/auto-land.yaml"), "utf8"), "auto-land.yaml");
+  assert.deepEqual(p.map((x) => x[1]), ["gates"]);
+  assert.equal(spawnSync("node", [script, fx("scheduled/auto-land.yaml")]).status, 1);
+});
+test("the lander's gates job may take neither the reporter's nor the recorder's key after the pull request's code", () => {
+  assert.deepEqual(problems(lander, "auto-land.yaml"), []);
+  const added = (name) => `\n      - uses: x/y/.github/actions/app-token@abc\n        with:\n          app-key: \${{ secrets.${name} }}\n\n  merge:\n`;
+  for (const [from, to] of [
+    ["\n  merge:\n", added("REPORTER_APP_KEY")],
+    ["\n  merge:\n", added("RECORDER_APP_KEY")],
+    ["          LAND_NO_LEDGER: '1'\n", "          LAND_NO_LEDGER: '1'\n          K: ${{ secrets.RECORDER_APP_KEY }}\n"],
+    ["  gates:\n", "  gates:\n    environment: ledger-record\n"],
+    // the token the code gets must stay a read token of the source
+    ['{"contents":"read","pull_requests":"read","statuses":"read"}', '{"contents":"write","pull_requests":"read","statuses":"read"}'],
+    [`permissions: '{"contents":"read","pull_requests":"read","statuses":"read"}'`, `repository: termenbox/termenbox-ledger\n          permissions: '{"contents":"read"}'`],
+  ]) {
+    assert.ok(lander.includes(from) && lander.includes(gatesRun), from);
+    const p = problems(lander.replace(from, to), "auto-land.yaml");
+    assert.ok(p.some((x) => x[1] === "gates"), to);
+  }
+});

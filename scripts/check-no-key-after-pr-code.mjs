@@ -4,6 +4,9 @@
 //   - run a step that references a secret, `github.token` or a token another step minted, at or after a step that runs
 //     source code (a `run:` step, a local `uses: ./` action, or an action that builds the source: docker/build-push-action);
 //   - hold a secret in its job-level or the workflow-level `env:`, in `secrets: inherit`, or in an `environment:`.
+// A workflow of the ready flow (check-flow-workflows.mjs) that none of those triggers starts is handed no pull request, so
+// there the same holds for a job that checks out a given commit (`sha:` or `ref:`), with one allowance: a step may hold the token an app-token step of that job
+// minted with read permissions of the source alone.
 // It fails closed: a triggered workflow whose jobs or steps it cannot read is a problem, not a pass. A job can opt out only
 // with `# no-key-check: <reason>` on a comment line right under its header, and a single step that is inline workflow text (no source file runs in it)
 // with the same comment on its first line. The test pins the list of such jobs and steps, so a new one needs a reviewer.
@@ -11,6 +14,8 @@
 // Composite actions under .github/actions are not read: a composite action runs in the caller's job as one `uses:` step, and
 // a local `uses: ./` action counts as source code. Prints file:line and the reason; exits 1 when one is found.
 import { readdirSync, readFileSync } from "node:fs";
+
+import { FLOW_WORKFLOWS } from "./check-flow-workflows.mjs";
 
 const TRIGGER = /source-(pushed|draft|ready)|^\s{2}pull_request(_target)?:|^on:.*\bpull_request/m;
 export const OPT_OUT = /#\s*no-key-check:\s*\S/;
@@ -62,6 +67,15 @@ const holdsKey = (t) => SECRET.test(t) || MINTED.test(t);
 const isCheckout = (t) => /actions\/checkout-private@/.test(t) || (/uses:\s*actions\/checkout@/.test(t) && !/sparse-checkout/.test(t));
 const runsCode = (t) => /^\s*(-\s+)?run:/m.test(t) || /uses:\s*\.\//.test(t) || /uses:\s*docker\/(build-push|bake)-action@/.test(t);
 
+const isPinnedCheckout = (t) => isCheckout(t) && /^\s*(sha|ref):/m.test(t);
+// ids of the steps of a job that mint a token which only reads, and only the source (no `repository:`)
+const readMints = (steps) => steps.flatMap((t) => {
+  const id = /^\s*(?:-\s+)?id:\s*([\w-]+)/m.exec(t)?.[1];
+  const permissions = /^\s*permissions:\s*'(\{[^']*\})'/m.exec(t)?.[1];
+  const reads = permissions && /^\{("[a-z_]+":"read",?)+\}$/.test(permissions) && !/^\s*repository:/m.test(t);
+  return id && reads && /actions\/app-token@/.test(t) ? [id] : [];
+});
+
 export function problems(text, file = "") {
   const out = [];
   const head = stripComments(text).split(/^jobs:/m)[0];
@@ -73,12 +87,17 @@ export function problems(text, file = "") {
       if (s) out.push([s.line, j.name, "a flow job writes $GITHUB_ENV or $GITHUB_PATH"]);
     }
   }
-  if (!TRIGGER.test(head)) return out;
+  const triggered = TRIGGER.test(head);
+  if (!triggered && !FLOW_WORKFLOWS.includes(base)) return out;
   if (unreadable) { out.push([1, "-", `cannot read this workflow, so it cannot be cleared: ${unreadable}`]); return out; }
   if (!jobs.length) { out.push([1, "-", "a triggered workflow with no jobs read"]); return out; }
+  const isSource = triggered ? isCheckout : isPinnedCheckout;
   for (const j of jobs) {
     if (j.optOut) continue;
-    const checksOut = j.steps.some((s) => isCheckout(stripComments(s.text.join("\n"))));
+    const texts = j.steps.map((s) => stripComments(s.text.join("\n")));
+    const checksOut = texts.some(isSource);
+    const allowed = triggered ? [] : readMints(texts);
+    const keyIn = (t) => holdsKey(allowed.reduce((left, id) => left.replace(new RegExp(`\\$\\{\\{\\s*steps\\.${id}\\.outputs\\.token\\s*\\}\\}`, "g"), ""), t));
     if (checksOut) {
       const hdr = stripComments(j.header.join("\n"));
       if (holdsKey(hdr) || /^\s*secrets:\s*inherit\b/m.test(hdr)) out.push([j.line, j.name, "a job that checks out the source holds a secret in its job-level env or secrets: inherit"]);
@@ -90,11 +109,11 @@ export function problems(text, file = "") {
       if (s.optOut) continue;
       const t = stripComments(s.text.join("\n"));
       const code = runsCode(t);
-      if (checked && holdsKey(t) && (ranCode || code)) {
+      if (checked && keyIn(t) && (ranCode || code)) {
         out.push([s.line, j.name, ranCode ? "a step references a secret or a minted token after a step that runs source code" : "a step that runs source code holds a secret or a minted token"]);
         continue;
       }
-      if (isCheckout(t)) { checked = true; continue; }
+      if (isSource(t)) { checked = true; continue; }
       if (checked && code) ranCode = true;
     }
   }
