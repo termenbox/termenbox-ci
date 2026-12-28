@@ -298,6 +298,15 @@ jobs:
         run: |
           REVIEW_OUT="$RUNNER_TEMP/review" REVIEW_GIT_DIR="$GITHUB_WORKSPACE/source/.git" node harness/review/post.mjs
 
+      # what each stage was sent and returned, its cost and time, for a later look at a wrong or missed finding
+      - name: Record of the run, to the review repo
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.reviews.outputs.token }}
+          REVIEW_PR: ${{ inputs.pr }}
+        run: |
+          REVIEW_OUT="$RUNNER_TEMP/review" node harness/review/records.mjs
+
       - if: always()
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
