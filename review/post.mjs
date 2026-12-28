@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { openChange } from './change.mjs';
-import { effects, judge, verdict } from './verdict.mjs';
+import { effects, judge, redact, verdict } from './verdict.mjs';
 
 const REPO = 'termenbox/termenbox-security';
 const ISSUES = `repos/${REPO}/issues`;
@@ -21,7 +21,6 @@ const INCOMPLETE = 'review-incomplete';
 const UNSTORED = 'review-unstored';
 const MAX_BODY = 60_000;
 const SHA = /^[0-9a-f]{40}$/;
-const KEY = /sk-ant-[A-Za-z0-9_-]{8,}/g;
 
 function ghApi(method, path, body) {
   const args = ['api', '-X', method, path, ...(body ? ['--input', '-'] : [])];
@@ -32,7 +31,7 @@ function ghApi(method, path, body) {
 /** `x` with every string shaped like a model key replaced; `found()` is told of each. */
 function scrub(x, found) {
   if (typeof x === 'string') {
-    const out = x.replace(KEY, '[removed]');
+    const out = redact(x);
     if (out !== x) found();
     return out;
   }
@@ -128,10 +127,15 @@ function post({ pr, out, gitDir, work, api }) {
   // a referee that was not shown the stored findings has not judged them
   const unshown = !!referee && referee.storeRead !== true;
   const head = finder?.head ?? 'unknown';
+  // an answer decides only from a referee whose seat counts, and on a stored finding only if it was shown the store;
+  // any other answer may still raise a finding, never settle one
+  const counted = (referee?.seats ?? []).some((s) => s.seat === 'referee') && referee.seats.every((s) => s.seat !== 'referee' || s.ok === true);
+  const stored = new Set((state.open ?? []).map((f) => f?.id));
+  const heard = (a) => (counted && !(unshown && stored.has(a?.id)) ? a : { ...a, mark: 'unsure' });
   const judged = judge({
     open: state.open,
     findings: finder?.findings ?? [],
-    answers: referee?.answers ?? [],
+    answers: (referee?.answers ?? []).map(heard),
     head,
     base: finder?.base,
     read: finder ? reader(finder, gitDir, work) : () => null,

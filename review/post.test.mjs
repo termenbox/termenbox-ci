@@ -230,6 +230,42 @@ test('a string shaped like a model key is never written, and raises a card', () 
   assert.equal(cards(store).length, 1);
 });
 
+// The one rule of the store, over every input that could close a finding: a stored finding closes only on the answer of
+// a referee that was shown the store and whose seat counts, and `fixed` only when the cited code is no longer there.
+test('a stored finding closes on nothing but a counted answer and, for fixed, changed code', () => {
+  const key = (c) => `sk-ant-${c.repeat(32)}`;
+  const code = {
+    plain: 'one\nchanged\nthree\n',
+    'a key on the cited line': `one\nk = ${key('a')}\nthree\n`,
+    'a key on a neighbour line': `k = ${key('b')}\nchanged\nthree\n`,
+  };
+  const wrong = [];
+  for (const [kind, text] of Object.entries(code)) {
+    const first = commit(text);
+    const trees = { untouched: commit(`${text}four\n`), rewritten: commit('one\nrepaired\nthree\n') };
+    const stored = fakeRepo();
+    const id = `${first}-x`;
+    const cite = { file: 'a.js', line: 2 };
+    run({ finder: finder({ head: first, findings: [finding({ id })] }), referee: referee([{ id, mark: 'unsure', cite }], { head: first }) }, stored);
+    assert.equal(state(stored.issues[0]).open.length, 1);
+    for (const [tree, tip] of Object.entries(trees)) {
+      for (const storeRead of [true, false, undefined]) {
+        for (const ok of [true, false]) {
+          for (const mark of ['fixed', 'refuted', 'confirmed', 'unsure']) {
+            const store = fakeRepo();
+            store.issues.push(structuredClone(stored.issues[0]));
+            run({ finder: finder({ head: tip }), referee: referee([{ id, mark, cite }], { head: tip, storeRead, seats: [{ seat: 'referee', ok }] }) }, store);
+            const closed = !state(store.issues[0]).open.some((f) => f.id === id);
+            const may = storeRead === true && ok && (mark === 'refuted' || (mark === 'fixed' && tree === 'rewritten'));
+            if (closed !== may) wrong.push(`${kind}, ${tree}, storeRead ${storeRead}, seat ok ${ok}, ${mark}: ${closed ? 'closed' : 'kept'}`);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', import.meta.url), 'utf8');
 const jobText = (name) => workflow.split(new RegExp(`^  ${name}:$`, 'm'))[1]?.split(/^ {2}\S/m)[0] ?? '';
 const permissions = (name) => /^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(jobText(name))?.[1].trim().split(/\n\s*/);
