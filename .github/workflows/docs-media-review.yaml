@@ -206,7 +206,6 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: review-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -214,5 +213,4 @@ jobs:
           secrets: |-
             ${{ secrets.PUBLISHER_APP_KEY }}
             ${{ secrets.GITHUB_TOKEN }}
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}

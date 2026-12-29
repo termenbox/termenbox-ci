@@ -178,7 +178,6 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: deploy-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -186,5 +185,4 @@ jobs:
           secrets: |-
             ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
             ${{ secrets.CLOUDFLARE_API_TOKEN }}
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}

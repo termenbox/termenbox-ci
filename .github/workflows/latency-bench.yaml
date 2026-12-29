@@ -99,21 +99,17 @@ jobs:
           path: out
           if-no-files-found: ignore
           retention-days: 14
-      - name: Encrypt logs
+      - name: Gather the log
         if: always()
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch build.log bench.err
-          cat build.log bench.err > all.log
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
-          rm -f build.log bench.err all.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+          cat build.log bench.err > "$RUNNER_TEMP/quiet.log"
+          rm -f build.log bench.err
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          name: latency-bench-log-encrypted
-          path: all.log.enc
-          retention-days: 7
+          name: latency-bench
+          status: ${{ job.status }}
       - name: Result
         env:
           BUILD: ${{ steps.build.outputs.exit }}

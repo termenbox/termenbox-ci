@@ -1742,13 +1742,11 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: security-surface-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
   # The free binary holds no EE code: the five proofs of scripts/check-free-binary.mjs.
@@ -2128,14 +2126,12 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: ci-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           open-key: ${{ secrets.LOG_OPEN_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.LOG_OPEN_KEY }}
           needs: ${{ toJSON(needs) }}

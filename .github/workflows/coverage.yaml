@@ -156,21 +156,18 @@ jobs:
                   pass
           open("passed.txt", "w").write("\n".join(out) + "\n")
           P
-      - name: Encrypt the per-file detail
+      - name: Gather the per-file detail
         if: always()
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch cov.log
-          tar cf all.tar cov.log cov-exit.txt cov-*.json cov-client cov-control cov-readiness.txt passed.txt 2>/dev/null || true
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.tar -out all.tar.enc 2>/dev/null || true
-          rm -rf all.tar cov.log cov-* vitest-*.json passed.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+          find cov.log cov-exit.txt cov-*.json cov-client cov-control cov-readiness.txt passed.txt -type f 2>/dev/null \
+            | while IFS= read -r f; do printf '\n=== %s\n' "$f"; cat "$f"; done > "$RUNNER_TEMP/quiet.log"
+          rm -rf cov.log cov-* vitest-*.json passed.txt
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          name: coverage-detail-encrypted
-          path: all.tar.enc
-          retention-days: 14
+          name: coverage
+          status: ${{ job.status }}
       - name: Result
         if: always()
         env:

@@ -46,7 +46,6 @@
         "DISPATCHER_APP_ID",
         "DISPATCHER_APP_KEY",
         "INSTALL_TEST_REPO_TOKEN",
-        "LOG_KEY",
         "LOG_OPEN_KEY",
         "REPORTER_APP_ID",
         "REPORTER_APP_KEY",

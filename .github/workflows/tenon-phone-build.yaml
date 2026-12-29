@@ -2,7 +2,7 @@ name: Tenon phone build
 
 # Builds both web clients of one source ref (xterm.js `dist` and the Tenon `dist-tenon`) for the phone readings of the
 # Tenon plan (tenon-parity-and-speed, step 0.7). This repo is public and the Tenon build is not released, so the two
-# builds leave the runner only as one file encrypted with LOG_KEY. Never add a pull_request trigger: a fork PR could
+# builds leave the runner only as one file encrypted to the public key of the log seal. Never add a pull_request trigger: a fork PR could
 # change this file and print the checkout.
 on:
   workflow_dispatch:
@@ -70,35 +70,43 @@ jobs:
             VITE_TENON=1 VITE_OUT_DIR=dist-tenon npx vite build || exit 1
           ) > build.log 2>&1
           echo "exit=$?" >> "$GITHUB_OUTPUT"
+      # the public half of the log seal, checked out after the build so the built ref cannot swap it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.build.outputs.exit == '0'
+        with:
+          path: harness
+          persist-credentials: false
+          sparse-checkout: .github/keys
+      # A random key encrypts the bundle, the public key encrypts that key. To open it with the private half:
+      #   openssl pkeyutl -decrypt -inkey <private.pem> -pkeyopt rsa_padding_mode:oaep -in key.enc \
+      #     | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in clients.tar.gz.enc | tar -xz
       - name: Pack and encrypt
         if: steps.build.outputs.exit == '0'
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           set -euo pipefail
-          [ -n "$LOG_KEY" ] || { echo "no LOG_KEY"; exit 1; }
-          tar -C src/packages/client -cz dist dist-tenon | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -out clients.tar.gz.enc
+          pub=harness/.github/keys/log-seal.pub.pem
+          mkdir -p bundle
+          k="$(openssl rand -hex 32)"
+          printf '%s' "$k" | openssl pkeyutl -encrypt -pubin -inkey "$pub" -pkeyopt rsa_padding_mode:oaep -out bundle/key.enc
+          tar -C src/packages/client -cz dist dist-tenon > clients.tar.gz
+          printf '%s' "$k" | openssl enc -aes-256-cbc -pbkdf2 -salt -pass stdin -in clients.tar.gz -out bundle/clients.tar.gz.enc
+          rm -f clients.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.build.outputs.exit == '0'
         with:
           name: tenon-phone-build-encrypted
-          path: clients.tar.gz.enc
+          path: bundle
           retention-days: 7
-      - name: Encrypt the build log
+      - name: Gather the log
         if: always()
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch build.log
-          [ -n "$LOG_KEY" ] || { echo "no LOG_KEY: the log is not kept"; rm -f build.log; exit 1; }
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in build.log -out all.log.enc 2>/dev/null || true
-          rm -f build.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always() && hashFiles('all.log.enc') != ''
+          mv -f build.log "$RUNNER_TEMP/quiet.log"
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          name: tenon-phone-build-log-encrypted
-          path: all.log.enc
-          retention-days: 7
+          name: tenon-phone-build
+          status: ${{ job.status }}
       - name: Result
         env:
           BUILD: ${{ steps.build.outputs.exit }}

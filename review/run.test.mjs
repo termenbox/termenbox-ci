@@ -256,9 +256,9 @@ const workflow = readFileSync(new URL('../.github/workflows/pr-review.yaml', imp
 // the other jobs hold the review repo's key; post.test.mjs covers them
 const reviewJob = workflow.split(/^ {2}review:$/m)[1].split(/^ {2}\S/m)[0];
 
-test('the review job names no secret but the model key, the log key and the review app, and asks for no write', () => {
+test('the review job names no secret but the model key, the log open key and the review app, and asks for no write', () => {
   const named = new Set([...reviewJob.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]));
-  assert.deepEqual([...named].sort(), ['LOG_KEY', 'REVIEW_APP_ID', 'REVIEW_APP_KEY', 'REVIEW_MODEL_KEY']);
+  assert.deepEqual([...named].sort(), ['LOG_OPEN_KEY', 'REVIEW_APP_ID', 'REVIEW_APP_KEY', 'REVIEW_MODEL_KEY']);
   assert.doesNotMatch(reviewJob, /"write"|: write$/m);
   assert.deepEqual(/^ {4}permissions:\n((?: {6}.*\n)+)/m.exec(reviewJob)[1].trim().split(/\n\s*/), ['contents: read', 'actions: read']);
 });

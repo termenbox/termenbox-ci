@@ -154,14 +154,12 @@ jobs:
       - if: always()
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: rust-shuffle
           status: ${{ job.status }}
           results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
   client-shuffle:
@@ -224,12 +222,10 @@ jobs:
       - if: always()
         uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: client-shuffle
           status: ${{ job.status }}
           results: 'true'
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
