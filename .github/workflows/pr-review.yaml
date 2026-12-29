@@ -1,7 +1,8 @@
 name: PR Review
 run-name: "PR Review · #${{ inputs.pr }}"
 
-# Started by hand with a pull request number of the source repo. A first job reads the open findings kept for it in the
+# Started by hand with a pull request number of the source repo, or by the ready flow (switched off in review/start.mjs),
+# which also names the head it asked for. A first job reads the open findings kept for it in the
 # private review repo, with a token that can only read its issues, and hands them on encrypted. A finder then looks for faults and a referee checks them; both
 # only read the change, and no code of the change runs here. Each stage's record is encrypted before it is uploaded, the
 # finder's before the referee starts. A second job, with no model, opens the records, computes the verdict and writes it
@@ -17,6 +18,10 @@ on:
         description: Pull request number
         type: string
         required: true
+      head:
+        description: Refuse unless the pull request still has this head
+        type: string
+        required: false
 
 permissions: {}
 
@@ -131,11 +136,14 @@ jobs:
         id: pr
         env:
           PR: ${{ inputs.pr }}
+          WANTED: ${{ inputs.head }}
           PULLS_TOKEN: ${{ steps.pulls.outputs.token }}
           RUNS_TOKEN: ${{ github.token }}
         run: |
           case "$PR" in ''|*[!0-9]*) echo "bad number"; exit 1 ;; esac
           GH_TOKEN="$PULLS_TOKEN" gh api "repos/termenbox/termenbox-source/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          # a newer head is asked for on its own, so this run would review it twice
+          [ -z "$WANTED" ] || [ "$WANTED" = "$(jq -r .head.sha "$RUNNER_TEMP/pr.json")" ] || { echo "the head moved"; exit 1; }
           # the daily cap counts the starts of this workflow
           GH_TOKEN="$RUNS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pr-review.yaml/runs?per_page=100" > "$RUNNER_TEMP/runs.json"
           # for a merged pull request the merge commit is fetched: the change is read against its first parent
