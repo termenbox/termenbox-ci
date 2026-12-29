@@ -144,6 +144,7 @@ jobs:
         run: |
           f="$RUNNER_TEMP/sealed/reads.json.enc"; [ -f "$f" ] || exit 0
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/reads.json" || rm -f "$RUNNER_TEMP/reads.json"
+          rm -rf "$RUNNER_TEMP/sealed"
 
       # no secret in this step: it runs scripts of the source repo, to tell which passed changes were later re-fixed
       - name: Write the lines about the reviewer
@@ -151,10 +152,12 @@ jobs:
         timeout-minutes: 8
         run: |
           [ -f "$RUNNER_TEMP/reads.json" ] || exit 0
-          status=0
-          node harness/review/report.mjs --reads "$RUNNER_TEMP/reads.json" --out "$RUNNER_TEMP/review.json" --source "$GITHUB_WORKSPACE" --ref origin/develop || status=$?
-          rm -f "$RUNNER_TEMP/reads.json"
-          exit "$status"
+          node harness/review/report.mjs --reads "$RUNNER_TEMP/reads.json" --out "$RUNNER_TEMP/review.json" --source "$GITHUB_WORKSPACE" --ref origin/develop
+
+      # also when the step above was cut off: the later steps need none of it
+      - name: Remove the reads of the review repo
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed"
 
       - name: Read the digest numbers
         env:

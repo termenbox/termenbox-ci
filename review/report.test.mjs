@@ -117,7 +117,7 @@ test('the lines go to the file and only a word to the log', () => {
 function keyJobFaults(text) {
   const job = text.slice(text.indexOf('\n  review-lines:'), text.indexOf('\n  digest:'));
   const uses = [...job.matchAll(/uses: (\S+)/g)].map((m) => m[1].split('@')[0].replace('termenbox/termenbox-ci/.github/actions/', ''));
-  const runs = [...job.matchAll(/^( +)(?:- )?run: (\|\n(?:\1 .*\n)+|.*\n)/gm)].flatMap((m) => m[2].replace(/^\|\n/, '').trim().split('\n').map((l) => l.trim()));
+  const runs = [...job.matchAll(/^( +)(?:- )?run: (\|\n(?:\1 .*\n|\n)+|.*\n)/gm)].flatMap((m) => m[2].replace(/^\|\n/, '').trim().split('\n').map((l) => l.trim()).filter(Boolean));
   const faults = [];
   if (uses.join() !== 'setup-quiet,actions/checkout,actions/setup-node,app-token,actions/upload-artifact,finish') faults.push('uses');
   if (/repository: (?!termenbox\/termenbox-security\n)|\n +ref:/.test(job)) faults.push('checkout');
@@ -141,16 +141,43 @@ test('the digest job that holds the review repo key runs only this repo, step by
   assert.deepEqual(broken(at, `      - uses: ./source/action\n${at}`), ['uses']);
   assert.deepEqual(broken('mkdir -p "$RUNNER_TEMP/sealed"\n', 'mkdir -p "$RUNNER_TEMP/sealed"\n          git clone x source\n'), ['run']);
   assert.deepEqual(broken('reads.json"\n', 'reads.json" --source source\n'), ['run']);
+  assert.deepEqual(broken('mkdir -p "$RUNNER_TEMP/sealed"\n', 'mkdir -p "$RUNNER_TEMP/sealed"\n\n          git clone x source\n'), ['run']);
 });
 
-test('the digest job computes the lines with no review repo key, after the key to the artifact is gone', () => {
-  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+// Every step of the digest job in order, with the secrets it is handed: source scripts run from "Write the lines" on.
+function digestSteps(text) {
   const job = text.slice(text.indexOf('\n  digest:'));
-  assert.doesNotMatch(job, /PUBLISHER|environment:/);
-  const [open, write, numbers] = ['openssl enc -d', 'report.mjs --reads', 'name: Read the digest numbers'].map((t) => job.indexOf(t));
-  assert.ok(open > 0 && open < write && write < numbers);
-  assert.doesNotMatch(job.slice(write, numbers), /LOG_KEY/);
-  assert.match(job.slice(write, numbers), /rm -f "\$RUNNER_TEMP\/reads\.json"/);
+  return job.split(/^ {6}- /m).slice(1).map((step) => {
+    const label = /^(?:[\s\S]*?\n {8})?name: (.+)$/m.exec(step)?.[1] ?? /uses: (\S+?)@/.exec(step)?.[1].split('/').at(-1);
+    const secrets = [...new Set([...step.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]))].sort();
+    return [label, ...secrets].join(' ');
+  });
+}
+
+test('the digest job computes the lines with no review repo key, and no step gains a secret', () => {
+  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+  const reporter = 'REPORTER_APP_ID REPORTER_APP_KEY';
+  assert.deepEqual(digestSteps(text), [
+    'setup-quiet',
+    `checkout-private ${reporter}`,
+    'setup-node',
+    `Token to read pull requests of the source repo ${reporter}`,
+    'Fetch the release tags (the checkout takes none)',
+    'checkout',
+    'download-artifact',
+    'Open the reads of the review repo LOG_KEY',
+    'Write the lines about the reviewer',
+    'Remove the reads of the review repo',
+    'Read the digest numbers',
+    'Install the PDF renderer',
+    'Render the PDF',
+    'Send it to Telegram TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID',
+    `finish LOG_KEY ${reporter} TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID`,
+  ]);
+  const job = text.slice(text.indexOf('\n  digest:'));
+  assert.doesNotMatch(job, /environment:|^ {4}env:/m);
+  assert.match(job, /name: Remove the reads of the review repo\n {8}if: always\(\)\n {8}run: rm -rf "\$RUNNER_TEMP\/reads\.json" "\$RUNNER_TEMP\/sealed"\n/);
+  assert.match(job, /-out "\$RUNNER_TEMP\/reads\.json" \|\| rm -f "\$RUNNER_TEMP\/reads\.json"\n {10}rm -rf "\$RUNNER_TEMP\/sealed"\n/);
 });
 
 test('without a source checkout the report never looks for outcomes', () => {
