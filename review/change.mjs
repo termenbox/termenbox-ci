@@ -3,6 +3,7 @@
 // filter or symlink of either tree has a say in what is shown.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -66,6 +67,17 @@ export function openChange({ gitDir, scratch, baseTip, head }) {
     }
   }
 
+  /**
+   * A digest of the whole diff but for blob names and line numbers, which a merge of the base branch moves. White space
+   * and context count, unlike in `git patch-id`.
+   */
+  function patchId() {
+    const text = git(['diff', '-M', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', base, head, '--']).toString('latin1');
+    // split on `\n` alone: a bare carriage return is text of a line, not the start of one
+    const kept = text.split('\n').filter((l) => !l.startsWith('index ')).map((l) => (l.startsWith('@@ ') ? '@@' : l));
+    return createHash('sha256').update(kept.join('\n'), 'latin1').digest('hex');
+  }
+
   /** The regular files of both commits under `dir/base` and `dir/head`; symlinks and submodules are left out. */
   function writeTrees(dir) {
     const trees = {};
@@ -99,7 +111,37 @@ export function openChange({ gitDir, scratch, baseTip, head }) {
     }
   }
 
-  return { base, head, entries, lines, changed: [...new Set(entries.flatMap(both))], read, writeTrees, patch: (e) => diff([], both(e)), holding };
+  return { base, head, entries, lines, changed: [...new Set(entries.flatMap(both))], read, writeTrees, patchId, patch: (e) => diff([], both(e)), holding };
+}
+
+const MAX_MERGES = 10;
+
+/**
+ * Whether `to` is `from` with nothing but merges of the base branch at `tip` on it, each the tree git merges by itself:
+ * a conflict or a hand-edited merge is not. Anything that cannot be told is false. Works in `scratch`.
+ */
+export function onlyBaseMerges({ gitDir, scratch, from, to, tip }) {
+  if (![from, to, tip].every((s) => SHA.test(s ?? '')) || from === to) return false;
+  const tree = join(scratch, 'merge');
+  mkdirSync(tree, { recursive: true });
+  const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'merge-index') };
+  const git = (...args) => execFileSync('git', ['--git-dir', gitDir, '--work-tree', tree, ...args], { env, cwd: tree, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    let at = to;
+    for (let n = 0; n < MAX_MERGES && at !== from; n += 1) {
+      const [, first, second, ...more] = git('rev-list', '--parents', '-n', '1', at).split(' ');
+      if (!second || more.length) return false;
+      // each throws on no: not on the base branch, or a conflict
+      git('merge-base', '--is-ancestor', second, tip);
+      git('read-tree', '-i', '-m', '--aggressive', git('merge-base', first, second), first, second);
+      if (git('ls-files', '-u')) git('merge-index', '-o', 'git-merge-one-file', '-a');
+      if (git('write-tree') !== git('rev-parse', `${at}^{tree}`)) return false;
+      at = first;
+    }
+    return at === from;
+  } catch {
+    return false;
+  }
 }
 
 /** The diff as a finder gets it: each file whole or not at all. `included` holds the entries whose diff is in it. */

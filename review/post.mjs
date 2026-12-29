@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { openChange } from './change.mjs';
-import { effects, judge, redact, verdict } from './verdict.mjs';
+import { carriable, damaged, effects, judge, redact, verdict } from './verdict.mjs';
 
 const REPO = 'termenbox/termenbox-security';
 const ISSUES = `repos/${REPO}/issues`;
@@ -117,11 +117,37 @@ function deliver(api, title, content) {
   for (const part of parts.slice(1)) api('POST', `${ISSUES}/${number}/comments`, { body: part });
 }
 
+/**
+ * A head whose change was reviewed already: the stored verdict is moved to it, the findings stay as they are. False,
+ * with nothing stored, when the store no longer holds what the review job was shown, or is damaged (no verdict).
+ */
+function carryOver({ api, issue, state, finder, out }) {
+  const { last } = state;
+  const record = (judged) => {
+    try {
+      writeFileSync(join(out, 'judged.json'), JSON.stringify(judged));
+    } catch { /* the record then has no verdict */ }
+  };
+  if (damaged(state.open)) {
+    record({ verdict: 'no-verdict', why: 'open-findings-unreadable' });
+    return false;
+  }
+  if (!carriable(last) || last.head !== finder.from || ['patch', 'intent', 'inputs'].some((k) => last.carry[k] !== finder.carry?.[k])) return false;
+  record({ verdict: last.verdict, why: last.why, open: state.open, nits: state.nits, closed: [] });
+  try {
+    api('PATCH', `${ISSUES}/${issue.number}`, { body: render({ ...state, last: { ...last, head: finder.head } }) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Judges and writes; false when a record is missing or unusable, or something was not stored. */
 function post({ pr, out, gitDir, work, api }) {
   const title = `Review findings: source pull request ${pr}`;
   const { finder, referee, bad, leaked } = records(out, pr);
   const { issue, state } = load(api, pr);
+  if (finder?.skipped === 'carried') return !bad && !leaked && carryOver({ api, issue, state, finder, out });
   const models = !finder?.skipped;
   const missing = !finder || (models && !referee);
   // a referee that was not shown the stored findings has not judged them
@@ -166,6 +192,8 @@ function post({ pr, out, gitDir, work, api }) {
   const security = open.filter((f) => f.security);
   const due = [...(securityCard ? security.map((f) => f.id) : []), ...(keyed ? [`key:${head}`] : [])];
   const last = { head, verdict: result.verdict, why: result.why, ledger };
+  // what a later head is compared with; only a review that was done in full may stand for one
+  if (!bad && !missing && !unshown && carriable({ ...last, carry: finder.carry })) last.carry = finder.carry;
   const unstored = () => {
     deliver(api, `${due.length ? CARD : NOT_STORED}: source pull request ${pr}`, { last, leaked: keyed, open, nits, closed: judged.closed, items });
   };
@@ -178,8 +206,8 @@ function post({ pr, out, gitDir, work, api }) {
   // without a finder record there is nothing to apply: only the verdict is new
   const next = finder ? { v: 1, pr, last, open, nits, items, closed: [...state.closed, ...judged.closed], carded: state.carded } : { ...state, v: 1, pr, last };
   const fresh = due.filter((id) => !state.carded.includes(id));
-  // a clean first review needs no issue
-  const changed = missing || bad || unshown || !!issue || [open, nits, next.closed, items].some((l) => l.length);
+  // a clean first review is stored only for its verdict to carry
+  const changed = missing || bad || unshown || !!issue || !!last.carry || [open, nits, next.closed, items].some((l) => l.length);
   const done = !bad && !missing && !unshown;
   if (!changed && !fresh.length) return done;
 
@@ -215,8 +243,8 @@ export function openStore(env = process.env, { api = ghApi, say = console.log } 
     const pr = Number(env.REVIEW_PR);
     if (Number.isInteger(pr) && pr > 0) {
       mkdirSync(env.REVIEW_OUT, { recursive: true });
-      const { open } = load(api, pr).state;
-      writeFileSync(join(env.REVIEW_OUT, 'stored.json'), JSON.stringify({ pr, open }));
+      const { open, last } = load(api, pr).state;
+      writeFileSync(join(env.REVIEW_OUT, 'stored.json'), JSON.stringify({ pr, open, ...(open && last?.carry ? { last } : {}) }));
       ok = open !== null;
     }
   } catch { /* no error text is printed */ }

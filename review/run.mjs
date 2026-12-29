@@ -3,19 +3,20 @@
 // one line from a closed set of words: no path, no finding, no error text.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ask, createClient, startReview } from './anthropic.mjs';
-import { chooseIntent, covered, diffText, openChange } from './change.mjs';
+import { chooseIntent, covered, diffText, onlyBaseMerges, openChange } from './change.mjs';
 import { outOfScope } from './hardstop.mjs';
 import { mapped, MAP, readContext } from './learn/context.mjs';
 import { choose, LESSONS, parse } from './learn/lessons.mjs';
 import { hunks, track } from './records.mjs';
 import { createReader, finderRequest, numberFindings, refereeRequest, scrub } from './seats.mjs';
-import { redact } from './verdict.mjs';
+import { carriable, redact } from './verdict.mjs';
 
 export const SOURCE = 'termenbox/termenbox-source';
 const provider = JSON.parse(readFileSync(new URL('./provider.json', import.meta.url), 'utf8'));
@@ -64,9 +65,10 @@ export function fileAt(gitDir, tip, path) {
 /**
  * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
  * the rules of that commit, not of its own base. `lessons` is the replay's too: a set to try in place of the merged one.
- * The live job gives neither.
+ * The live job gives neither. `last` is the stored review of an earlier head: the same patch, intent and base-side inputs,
+ * with only base merges in between, asks no model and takes its verdict.
  */
-export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip, lessons }) {
+export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip, lessons, last }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
   // a field that cannot be read refuses as the bad value does
   // merged ones are reviewed by hand, to price a review
@@ -84,15 +86,22 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   if (scope === 'unlisted-author') return { refused: scope };
   if (scope) return { ...record, skipped: scope };
   if (change.changed.every((p) => p.endsWith('.md'))) return { ...record, skipped: 'docs-only' };
-  const cap = startReview(starts, now);
-  if (cap.state !== 'start') return { refused: cap.state };
-
   const { intentText, asked, left } = chooseIntent(change, pr.head.ref);
-  const trees = change.writeTrees(join(work, 'trees'));
-  const { diff, included } = diffText(change);
   const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
   const paths = mapped(fileAt(gitDir, rulesTip ?? change.base, MAP), change.changed);
   const asking = choose(lessons ?? parse(fileAt(gitDir, rulesTip ?? change.base, LESSONS)), change.changed);
+  const digest = (s) => createHash('sha256').update(s).digest('hex');
+  // what the base gives the review of this change; a lesson's counts are no part of it, nor is their order
+  const inputs = digest(JSON.stringify([passes, paths, asking.map((l) => [l.id, l.question]).sort()]));
+  const carry = { patch: change.patchId(), intent: digest(intentText), inputs };
+  if (carriable(last) && ['patch', 'intent', 'inputs'].every((k) => last.carry[k] === carry[k]) && onlyBaseMerges({ gitDir, scratch: work, from: last.head, to: change.head, tip: baseTip(pr, gitDir) })) {
+    return { ...record, skipped: 'carried', from: last.head, carry };
+  }
+  const cap = startReview(starts, now);
+  if (cap.state !== 'start') return { refused: cap.state };
+
+  const trees = change.writeTrees(join(work, 'trees'));
+  const { diff, included } = diffText(change);
   const ids = asking.map((l) => l.id);
   // only a lesson that was shown can be named
   const known = ({ lesson, ...f }) => (ids.includes(lesson) ? { ...f, lesson } : f);
@@ -119,7 +128,7 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   }));
   const lists = results.filter((r) => r.seat.ok).map((r) => r.findings);
   const diffed = [...included].map((e) => ({ path: e.path, from: e.from, ...hunks(change.patch(e)) }));
-  return { ...record, ...(ids.length ? { lessons: ids } : {}), sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
+  return { ...record, carry, ...(ids.length ? { lessons: ids } : {}), sent, diffed, passes, intentText, asked, left, seats: results.map((r) => r.seat), findings: lists.length ? numberFindings(lists, change.head) : null, leaked };
 }
 
 /** The referee's record. `stored` is the open set of earlier heads; it is listed first, so its entry of an id stays. */
@@ -145,7 +154,7 @@ export async function refereeStage({ finder, pr, gitDir, work, client, key, stor
 function storedFindings(path, pr) {
   try {
     const s = JSON.parse(readFileSync(path, 'utf8'));
-    if (s.pr === pr && Array.isArray(s.open) && s.open.every((f) => typeof f?.id === 'string')) return { stored: s.open, storeRead: true };
+    if (s.pr === pr && Array.isArray(s.open) && s.open.every((f) => typeof f?.id === 'string')) return { stored: s.open, storeRead: true, last: s.last };
   } catch { /* none to show */ }
   return { stored: [], storeRead: false };
 }
@@ -163,7 +172,8 @@ export async function main(stage, env = process.env, { makeClient = createClient
     if (!common.key || common.key.length < 16) { say('review: refused (no-key)'); return 1; }
     let record;
     if (stage === 'finder') {
-      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip, lessons });
+      const { last } = storedFindings(join(out, 'stored.json'), common.pr.number);
+      record = await finderStage({ ...common, client: await makeClient(), starts: startsOf(json(env.REVIEW_RUNS_FILE), env.GITHUB_RUN_ID), now, rulesTip, lessons, last });
     } else if (stage === 'referee') {
       const finder = json(join(out, 'finder.json'));
       if (finder.skipped) { say('review: skipped'); return 0; }

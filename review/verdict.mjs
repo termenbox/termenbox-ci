@@ -82,6 +82,9 @@ function changedSince(f, { head, base, read }) {
 /** An entry as `judge` wrote it; anything else means the store is damaged. */
 const isStored = (f) => !!f && str(f.id) && SEVERITIES.includes(f.severity) && typeof f.security === 'boolean' && typeof f.valid === 'boolean' && str(f.raisedAt) && (!f.valid || (Array.isArray(f.code) && f.code.length === 3) || str(f.missing));
 
+/** Whether the stored open set cannot be trusted: not a list, a bad entry, or one id twice. */
+export const damaged = (open) => !Array.isArray(open) || !open.every(isStored) || new Set(open.map((f) => f.id)).size < open.length;
+
 /**
  * One head's findings and referee answers applied to the open set. `open` is the stored set (not mutated), `findings` the
  * finder's (ids assigned by the harness), `answers` `[{ id, mark, severity?, security?, cite?: { file, line, base? } }]`.
@@ -92,7 +95,7 @@ const isStored = (f) => !!f && str(f.id) && SEVERITIES.includes(f.severity) && t
 export function judge({ open, findings, answers, head, base, read, intentText }) {
   const stored = Array.isArray(open) ? open : [];
   const entries = stored.filter(isStored);
-  const unreadable = !Array.isArray(open) || entries.length < stored.length || new Set(entries.map((f) => f.id)).size < entries.length;
+  const unreadable = damaged(open);
   const all = new Map();
   for (const f of entries) {
     let id = f.id;
@@ -174,6 +177,9 @@ function seatGap(seats, changed, passes) {
  * `{ name: 'pass' | 'fail' | 'hold' | ... }`, `wanted` the gate names the profile expects. `asked` names the acceptance items
  * given to the referee (empty when there is no recorded intent); one it did not answer holds the head.
  */
+/** The stored last review, when its verdict may stand for another head: it has one and says what it was given. */
+export const carriable = (last) => ['pass', 'block', 'hold'].includes(last?.verdict) && [last.carry?.patch, last.carry?.intent, last.carry?.inputs].every((x) => typeof x === 'string');
+
 export function verdict({ open, unreadable, gates = {}, wanted, models, skipped, seats, changed, passes = 1, items = [], asked, malformed }) {
   const readable = Array.isArray(open);
   if (readable && open.some((f) => f.security)) return { verdict: 'hold', why: 'security' };

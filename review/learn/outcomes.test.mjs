@@ -143,6 +143,20 @@ test('a head no model looked at is no missed fault', () => {
   assert.equal(left['no-model'], 1);
 });
 
+test('a carried record counts as the review it carries', () => {
+  const carried = { finder: { skipped: 'carried' } };
+  const r = review();
+  // the case points at the record of the review that looked at the change
+  r.record(1, 'pass');
+  r.record(1, 'pass', { head: 'c'.repeat(40), finder: { skipped: 'carried', from: HEAD(1) } });
+  r.record(3, 'pass', carried);
+  r.record(8, 'pass', carried).labels.push({ name: WRONG });
+  const { cases, left } = run(r);
+  assert.deepEqual(cases.map((c) => [c.label, c.source.kind, c.source.pr]), [['faulty', 're-fix', 1], ['faulty', 'revert', 3], ['faulty', 'review-wrong', 8]]);
+  assert.equal(left['no-model'], 0);
+  assert.equal(cases[0].source.record, 1);
+});
+
 test('an owner override in the findings store is a wrong-block candidate', () => {
   const r = review();
   const out = mkdtempSync(join(root, 'job-'));

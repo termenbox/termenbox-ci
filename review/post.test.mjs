@@ -107,8 +107,12 @@ test('a clean finder with no referee record is not done', () => {
   assert.deepEqual([code, state(store.issues[0]).last.verdict], [1, 'no-verdict']);
 });
 
-test('a clean review writes nothing', () => {
+test('a clean review stores only its verdict, and nothing where it cannot carry', () => {
   assert.deepEqual(run({ finder: finder(), referee: referee() }).store.issues, []);
+  const carry = { patch: 'p', intent: 'i', inputs: 'n' };
+  const { store } = run({ finder: finder({ carry }), referee: referee() });
+  const s = state(store.issues[0]);
+  assert.deepEqual([s.open, s.last.verdict, s.last.carry, cards(store).length], [[], 'pass', carry, 0]);
 });
 
 test('a head no model reviews keeps its open findings', () => {
