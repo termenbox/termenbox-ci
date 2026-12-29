@@ -91,3 +91,10 @@ test('the lines go to the file and only a word to the log', () => {
   assert.equal(main(['--week', WEEK], { api: store([]), say: (l) => said.push(l) }), 1);
   assert.deepEqual(said, ['report: done', 'report: failed']);
 });
+
+test('the digest job that holds the review repo key takes no source checkout and runs none of its scripts', () => {
+  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+  const job = text.slice(text.indexOf('\n  review-lines:'), text.indexOf('\n  digest:'));
+  assert.ok(job.includes('review/report.mjs'));
+  assert.doesNotMatch(job, /checkout-private|--source/);
+});
