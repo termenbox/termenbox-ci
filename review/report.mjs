@@ -1,5 +1,7 @@
 // The weekly lines about the reviewer:
-// `node review/report.mjs --out <file> [--week <monday>] [--replay <report.json>] [--source <checkout> [--ref origin/develop]]`.
+// `node review/report.mjs --out <file> [--week <monday>] [--reads <file>] [--replay <report.json>] [--source <checkout> [--ref origin/develop]]`.
+// `node review/report.mjs --save-reads <file>` only keeps the answers of the review repo; `--reads` computes from them.
+// So the job that holds the key to that repo never runs the source checkout's scripts.
 // The default week is the last full one. The replay report is that of `replay.mjs`; the live figures come from the
 // private records of the week's runs, and the review repo is only read. The file holds `{ week, lines }`, counts only,
 // for the digest; the log gets one word.
@@ -7,7 +9,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { outcomes, readRecords } from './learn/outcomes.mjs';
+import { outcomes, readAll, readRecords } from './learn/outcomes.mjs';
 import { ghApi } from './post.mjs';
 
 const DAY = 86_400_000;
@@ -60,20 +62,43 @@ export function report({ api = ghApi, week = lastWeek(), replay, source, ref = '
   return { week: `${week}..${new Date(start + 6 * DAY).toISOString().slice(0, 10)}`, lines };
 }
 
-export function main(argv, { api = ghApi, say = console.log } = {}) {
+/** `{ <path>: <answer> }` of every read the report makes. */
+function saveReads(api) {
+  const seen = {};
+  readAll((method, path) => {
+    if (method !== 'GET') throw new Error('write');
+    return (seen[path] = api(method, path));
+  });
+  return seen;
+}
+
+/** An api that answers from saved reads and knows nothing else. */
+const fromReads = (seen) => (method, path) => {
+  if (method !== 'GET' || !Object.hasOwn(seen, path)) throw new Error('not saved');
+  return seen[path];
+};
+
+export function main(argv, { api = ghApi, say = console.log, found } = {}) {
   try {
     const o = {};
     for (let i = 0; i < argv.length; i += 2) {
-      const key = /^--(out|week|replay|source|ref)$/.exec(argv[i])?.[1];
+      const key = /^--(out|week|replay|source|ref|reads|save-reads)$/.exec(argv[i])?.[1];
       if (!key || argv[i + 1] === undefined) throw new Error('usage');
       o[key] = argv[i + 1];
     }
+    if (o['save-reads']) {
+      if (Object.keys(o).length !== 1) throw new Error('usage');
+      writeFileSync(o['save-reads'], JSON.stringify(saveReads(api)));
+      say('report: done');
+      return 0;
+    }
     if (!o.out) throw new Error('usage');
+    const read = o.reads ? fromReads(JSON.parse(readFileSync(o.reads, 'utf8'))) : api;
     let replay;
     try {
       replay = JSON.parse(readFileSync(o.replay, 'utf8'));
     } catch { /* said in its line */ }
-    writeFileSync(o.out, `${JSON.stringify(report({ ...o, api, replay }))}\n`);
+    writeFileSync(o.out, `${JSON.stringify(report({ ...o, api: read, replay, found }))}\n`);
     say('report: done');
     return 0;
   } catch {

@@ -64,6 +64,12 @@ function readOverrides(api) {
   return { found, unreadable };
 }
 
+/** Makes every read of the review repo that `outcomes` makes, so that a caller can keep the answers. */
+export function readAll(api) {
+  readRecords(api);
+  readOverrides(api);
+}
+
 /** What one run's own outcome says about its change, or null. */
 function judged(record, overrides) {
   const stopped = record.verdict === 'block' || record.verdict === 'hold';

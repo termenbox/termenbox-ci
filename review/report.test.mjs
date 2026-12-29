@@ -79,6 +79,27 @@ test('a passed change that the source later shows faulty is counted', () => {
   assert.equal(lines.at(-1), 'passed, then re-fixed or reverted (unconfirmed, all runs so far): 1 of 2');
 });
 
+test('saved reads give the same report where there is no key', () => {
+  const api = store([{}, { verdict: 'block' }]);
+  const reads = join(root, 'reads.json');
+  const out = join(root, 'replayed.json');
+  const methods = [];
+  const spy = (m, p, b) => { methods.push(m); return api(m, p, b); };
+  assert.equal(main(['--save-reads', reads], { api: spy, say: () => {} }), 0);
+  assert.deepEqual([...new Set(methods)], ['GET']);
+  const no = () => { throw new Error('no key here'); };
+  const found = ({ api: replayed }) => ({ cases: [{ label: replayed === no ? 'clean' : 'faulty' }], left: {} });
+  assert.equal(main(['--out', out, '--week', WEEK, '--reads', reads, '--source', 'x'], { api: no, say: () => {}, found }), 0);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), report({ api, week: WEEK, source: 'x', found }));
+});
+
+test('saving the reads takes no source checkout, and a read that was not saved fails', () => {
+  const reads = join(root, 'none.json');
+  assert.equal(main(['--save-reads', reads, '--source', 'x'], { api: store([]), say: () => {} }), 1);
+  writeFileSync(reads, '{}');
+  assert.equal(main(['--out', join(root, 'o.json'), '--week', WEEK, '--reads', reads], { api: store([{}]), say: () => {} }), 1);
+});
+
 test('the lines go to the file and only a word to the log', () => {
   const out = join(root, 'out.json');
   const replay = join(root, 'replay.json');
@@ -101,9 +122,9 @@ function keyJobFaults(text) {
   if (uses.join() !== 'setup-quiet,actions/checkout,actions/setup-node,app-token,actions/upload-artifact,finish') faults.push('uses');
   if (/repository: (?!termenbox\/termenbox-security\n)|\n +ref:/.test(job)) faults.push('checkout');
   const allowed = [
-    'node harness/review/report.mjs --out "$RUNNER_TEMP/review.json"',
+    'node harness/review/report.mjs --save-reads "$RUNNER_TEMP/reads.json"',
     'mkdir -p "$RUNNER_TEMP/sealed"',
-    'openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/review.json" -out "$RUNNER_TEMP/sealed/review.json.enc"',
+    'openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/reads.json" -out "$RUNNER_TEMP/sealed/reads.json.enc"',
   ];
   if (runs.join('\n') !== allowed.join('\n')) faults.push('run');
   return faults;
@@ -119,7 +140,17 @@ test('the digest job that holds the review repo key runs only this repo, step by
   assert.deepEqual(broken(at, `      - run: git clone x source && node source/scripts/x.mjs\n${at}`), ['run']);
   assert.deepEqual(broken(at, `      - uses: ./source/action\n${at}`), ['uses']);
   assert.deepEqual(broken('mkdir -p "$RUNNER_TEMP/sealed"\n', 'mkdir -p "$RUNNER_TEMP/sealed"\n          git clone x source\n'), ['run']);
-  assert.deepEqual(broken('review.json"\n', 'review.json" --source source\n'), ['run']);
+  assert.deepEqual(broken('reads.json"\n', 'reads.json" --source source\n'), ['run']);
+});
+
+test('the digest job computes the lines with no review repo key, after the key to the artifact is gone', () => {
+  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+  const job = text.slice(text.indexOf('\n  digest:'));
+  assert.doesNotMatch(job, /PUBLISHER|environment:/);
+  const [open, write, numbers] = ['openssl enc -d', 'report.mjs --reads', 'name: Read the digest numbers'].map((t) => job.indexOf(t));
+  assert.ok(open > 0 && open < write && write < numbers);
+  assert.doesNotMatch(job.slice(write, numbers), /LOG_KEY/);
+  assert.match(job.slice(write, numbers), /rm -f "\$RUNNER_TEMP\/reads\.json"/);
 });
 
 test('without a source checkout the report never looks for outcomes', () => {
