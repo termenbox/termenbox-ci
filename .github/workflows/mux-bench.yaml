@@ -27,7 +27,7 @@ on:
         description: Interleaved rounds
         default: '5'
       mode:
-        description: load (daemon CPU and status latency, ref A against ref B), stage (cost of each stage of the daemon's output path, and perf/strace counts per typed key, on ref B)
+        description: load (daemon CPU and status latency, ref A against ref B), fleet (server and daemon CPU and memory with `panes` fake agents, `noisy` of them spinning), stage (cost of each stage of the daemon's output path, and perf/strace counts per typed key, on ref B)
         default: load
 
 permissions:
@@ -89,6 +89,37 @@ jobs:
             i=$((i + 1))
           done
           echo "exit=0" >> "$GITHUB_OUTPUT"
+      - name: Build server and daemon at both refs (output withheld)
+        id: fleet_build
+        if: inputs.mode == 'fleet'
+        run: |
+          set +e
+          { for v in a b; do (cd "$v" && cargo build --release -p termenbox-server -p termenbox-mux --target-dir "$PWD/../target-$v") || exit 1; done; } > build.log 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+      - name: A fleet of fake agents, interleaved (CPU and memory; numbers only)
+        id: fleet
+        if: inputs.mode == 'fleet' && steps.fleet_build.outputs.exit == '0'
+        env:
+          AGENTS: ${{ inputs.panes }}
+          SPINNING: ${{ inputs.noisy }}
+          SECONDS_EACH: ${{ inputs.seconds }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          set +e
+          echo "runner: $(nproc) cores, load $(cut -d' ' -f1-3 /proc/loadavg)"
+          some=$((AGENTS / 30))
+          bad=0
+          i=1
+          while [ "$i" -le "$ROUNDS" ]; do
+            for v in a b; do
+              line=$(SERVERBIN="$PWD/target-$v/release/termenbox-server" MUXBIN="$PWD/target-$v/release/termenbox-mux" \
+                python3 b/scripts/fleet-load.py "$AGENTS" "$SPINNING" "$some" "$some" "$SECONDS_EACH" 2>>bench.err) || bad=1
+              echo "$v $line" | tee -a "$GITHUB_STEP_SUMMARY"
+              pkill -x termenbox-mux; pkill -x termenbox-server
+            done
+            i=$((i + 1))
+          done
+          echo "exit=$bad" >> "$GITHUB_OUTPUT"
       - name: Stage bench and per-key profile (ref B; output withheld except the tables)
         id: stage
         if: inputs.mode == 'stage'
@@ -183,5 +214,6 @@ jobs:
           STAGE: ${{ steps.stage.outputs.exit }}
           PROBE: ${{ steps.probe.outputs.exit }}
           ICOUNT: ${{ steps.icount.outputs.exit }}
+          FLEET: ${{ steps.fleet.outputs.exit }}
         run: |
-          if [ "$MODE" = icount ]; then test "$ICOUNT" = 0; elif [ "$MODE" = probe ]; then test "$PROBE" = 0; elif [ "$MODE" = stage ]; then test "$STAGE" = 0; else test "$BUILD" = 0 && test "$BENCH" = 0; fi
+          if [ "$MODE" = fleet ]; then test "$FLEET" = 0; elif [ "$MODE" = icount ]; then test "$ICOUNT" = 0; elif [ "$MODE" = probe ]; then test "$PROBE" = 0; elif [ "$MODE" = stage ]; then test "$STAGE" = 0; else test "$BUILD" = 0 && test "$BENCH" = 0; fi
