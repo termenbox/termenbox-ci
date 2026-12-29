@@ -29,6 +29,8 @@ concurrency:
 jobs:
   digest:
     name: Digest to Telegram
+    # holds the app that reads the review repo (the weekly lines about the reviewer); main only
+    environment: security
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -61,6 +63,33 @@ jobs:
         run: |
           git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
 
+      # The weekly lines about the reviewer: counts only, read from the private review repo with a token that cannot write,
+      # before any installed package runs. A failure leaves no file and the digest says the report was not read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: inputs.kind == 'weekly' || github.event.schedule == '45 5 * * 1'
+        with:
+          path: harness
+          persist-credentials: false
+
+      - id: reviews
+        name: Token to read the review repo
+        if: inputs.kind == 'weekly' || github.event.schedule == '45 5 * * 1'
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          app-key: ${{ secrets.PUBLISHER_APP_KEY }}
+          repository: termenbox/termenbox-security
+          permissions: '{"issues":"read"}'
+
+      - name: Write the lines about the reviewer
+        if: steps.reviews.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.reviews.outputs.token }}
+        run: |
+          node harness/review/report.mjs --out "$RUNNER_TEMP/review.json" --source "$GITHUB_WORKSPACE" --ref origin/develop
+
       - name: Read the digest numbers
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
@@ -69,8 +98,10 @@ jobs:
         run: |
           case "$KIND" in daily) script=scripts/daily-stats.mjs ;; weekly) script=scripts/weekly-stats.mjs ;; *) echo "bad kind"; exit 1 ;; esac
           echo "KIND=$KIND" >> "$GITHUB_ENV"
-          node "$script" --json > "$RUNNER_TEMP/digest.json" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
-          node "$script" > "$RUNNER_TEMP/digest.txt" 2>> "$RUNNER_TEMP/digest.err" || { echo "text run exited $?"; exit 1; }
+          set --
+          [ "$KIND" != weekly ] || set -- --review "$RUNNER_TEMP/review.json"
+          node "$script" --json "$@" > "$RUNNER_TEMP/digest.json" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
+          node "$script" "$@" > "$RUNNER_TEMP/digest.txt" 2>> "$RUNNER_TEMP/digest.err" || { echo "text run exited $?"; exit 1; }
           if [ ! -s "$RUNNER_TEMP/digest.json" ] || [ ! -s "$RUNNER_TEMP/digest.txt" ]; then echo "digest is empty"; exit 1; fi
           echo "digest json $(wc -c < "$RUNNER_TEMP/digest.json") bytes, text $(wc -c < "$RUNNER_TEMP/digest.txt") bytes, tags $(git tag --list 'v*' | wc -l)"
 
@@ -131,6 +162,7 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.LOG_KEY }}
+            ${{ secrets.PUBLISHER_APP_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.TELEGRAM_BOT_TOKEN }}
             ${{ secrets.TELEGRAM_CHAT_ID }}
