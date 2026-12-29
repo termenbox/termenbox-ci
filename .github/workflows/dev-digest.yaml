@@ -27,8 +27,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # What the weekly lines about the reviewer are computed from, read from the private review repo. Its own job, because
+  # the key it holds can write: nothing of the source repo is checked out or run here. The digest job does the computing.
+  review-lines:
+    name: Lines about the reviewer
+    if: inputs.kind == 'weekly' || github.event.schedule == '45 5 * * 1'
+    environment: security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: harness
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - id: reviews
+        name: Token to read the review repo
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          app-key: ${{ secrets.PUBLISHER_APP_KEY }}
+          repository: termenbox/termenbox-security
+          permissions: '{"issues":"read"}'
+
+      - name: Save the reads and seal them
+        env:
+          GH_TOKEN: ${{ steps.reviews.outputs.token }}
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          node harness/review/report.mjs --save-reads "$RUNNER_TEMP/reads.json"
+          mkdir -p "$RUNNER_TEMP/sealed"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/reads.json" -out "$RUNNER_TEMP/sealed/reads.json.enc"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digest-review-sealed
+          path: ${{ runner.temp }}/sealed/reads.json.enc
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          key: ${{ secrets.LOG_KEY }}
+          name: digest-review
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.LOG_KEY }}
+            ${{ secrets.REPORTER_APP_KEY }}
+            ${{ secrets.PUBLISHER_APP_KEY }}
+
   digest:
     name: Digest to Telegram
+    # also when the job above failed or was skipped: the digest is sent either way
+    needs: review-lines
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -61,6 +122,43 @@ jobs:
         run: |
           git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
 
+      # sealed by the job above; absent on a daily run or when that job failed, and the weekly report then says not read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.review-lines.result == 'success'
+        continue-on-error: true
+        with:
+          path: harness
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.review-lines.result == 'success'
+        continue-on-error: true
+        with:
+          name: digest-review-sealed
+          path: ${{ runner.temp }}/sealed
+
+      - name: Open the reads of the review repo
+        continue-on-error: true
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          f="$RUNNER_TEMP/sealed/reads.json.enc"; [ -f "$f" ] || exit 0
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/reads.json" || rm -f "$RUNNER_TEMP/reads.json"
+          rm -rf "$RUNNER_TEMP/sealed"
+
+      # no secret in this step: it runs scripts of the source repo, to tell which passed changes were later re-fixed
+      - name: Write the lines about the reviewer
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          [ -f "$RUNNER_TEMP/reads.json" ] || exit 0
+          node harness/review/report.mjs --reads "$RUNNER_TEMP/reads.json" --out "$RUNNER_TEMP/review.json" --source "$GITHUB_WORKSPACE" --ref origin/develop
+
+      # also when the step above was cut off: the later steps need none of it
+      - name: Remove the reads of the review repo
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed"
+
       - name: Read the digest numbers
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
@@ -69,8 +167,10 @@ jobs:
         run: |
           case "$KIND" in daily) script=scripts/daily-stats.mjs ;; weekly) script=scripts/weekly-stats.mjs ;; *) echo "bad kind"; exit 1 ;; esac
           echo "KIND=$KIND" >> "$GITHUB_ENV"
-          node "$script" --json > "$RUNNER_TEMP/digest.json" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
-          node "$script" > "$RUNNER_TEMP/digest.txt" 2>> "$RUNNER_TEMP/digest.err" || { echo "text run exited $?"; exit 1; }
+          set --
+          [ "$KIND" != weekly ] || set -- --review "$RUNNER_TEMP/review.json"
+          node "$script" --json "$@" > "$RUNNER_TEMP/digest.json" 2> "$RUNNER_TEMP/digest.err" || { echo "script exited $?"; exit 1; }
+          node "$script" "$@" > "$RUNNER_TEMP/digest.txt" 2>> "$RUNNER_TEMP/digest.err" || { echo "text run exited $?"; exit 1; }
           if [ ! -s "$RUNNER_TEMP/digest.json" ] || [ ! -s "$RUNNER_TEMP/digest.txt" ]; then echo "digest is empty"; exit 1; fi
           echo "digest json $(wc -c < "$RUNNER_TEMP/digest.json") bytes, text $(wc -c < "$RUNNER_TEMP/digest.txt") bytes, tags $(git tag --list 'v*' | wc -l)"
 
