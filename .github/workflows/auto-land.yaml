@@ -1,0 +1,260 @@
+name: Auto Land
+run-name: Auto Land
+
+# Lands the oldest pull request of the source repo that has passed every gate. It does nothing unless the source's base
+# branch switches it on and the lander app's key is there. No pull request can start it. Only the gates job runs code of
+# a pull request: no key is used in it after that code starts, which gets a read token alone; the lander's key becomes a
+# token inside the one step that writes. Every run has
+# the same jobs and steps and prints nothing but one word per step.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  # at the end of each flow run; only runs on main, and nothing is read from the run that started it
+  workflow_run:
+    workflows: [PR Ready]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# one at a time; the queue is state on GitHub, so a pending run that a newer one replaces loses nothing
+concurrency:
+  group: auto-land
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: quiet {0}
+
+# only the record job writes the ledger, from its own child processes
+env:
+  LEDGER_OFF: '1'
+
+jobs:
+  pick:
+    name: Pick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      action: ${{ steps.pick.outputs.action }}
+      pr: ${{ steps.pick.outputs.pr }}
+      sha: ${{ steps.pick.outputs.sha }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+            .github/actions/app-token
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read the source
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"read","issues":"read"}'
+
+      - name: Every gate again
+        id: pick
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node flow/lander.mjs pick
+
+  update:
+    name: Update
+    runs-on: ubuntu-24.04
+    needs: pick
+    # holds the lander key; deploys from main only
+    environment: auto-land
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+            .github/actions/app-token
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read the source
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"read","issues":"read"}'
+
+      - name: Merge the base into a head that is behind
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.pick.outputs.action }}
+          PR: ${{ needs.pick.outputs.pr }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          LANDER_APP_ID: ${{ secrets.LANDER_APP_ID }}
+          LANDER_APP_KEY: ${{ secrets.LANDER_APP_KEY }}
+        run: node flow/lander.mjs update
+
+  gates:
+    name: Gates
+    runs-on: ubuntu-24.04
+    needs: pick
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - name: Token to read the pull request
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"read"}'
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          sha: ${{ needs.pick.outputs.sha }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          depth: 0
+          fetch: develop
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: The gates of land.sh on the pull request's tree
+        env:
+          GH_TOKEN: ${{ steps.source.outputs.token }}
+          ACTION: ${{ needs.pick.outputs.action }}
+          PR: ${{ needs.pick.outputs.pr }}
+          LAND_NO_LEDGER: '1'
+        run: |
+          [ "$ACTION" = merge ] || exit 0
+          PATH="$PWD/.go-getter/bin:$PATH" LAND_PHASE=gates sh scripts/land.sh "$PR"
+
+  merge:
+    name: Merge
+    runs-on: ubuntu-24.04
+    needs: [pick, gates]
+    # holds the lander key; deploys from main only
+    environment: auto-land
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+            .github/actions/app-token
+          persist-credentials: false
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          path: source
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read the source
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"read","issues":"read"}'
+
+      - name: Land
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.pick.outputs.action }}
+          PR: ${{ needs.pick.outputs.pr }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          LANDER_APP_ID: ${{ secrets.LANDER_APP_ID }}
+          LANDER_APP_KEY: ${{ secrets.LANDER_APP_KEY }}
+        run: node flow/lander.mjs merge
+
+  record:
+    name: Record
+    runs-on: ubuntu-24.04
+    needs: [pick, merge]
+    # holds the recorder key; deploys from main only
+    environment: ledger-record
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read the ledger script and the pull request
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read"}'
+
+      - name: Token to write the ledger
+        id: ledger
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.RECORDER_APP_ID }}
+          app-key: ${{ secrets.RECORDER_APP_KEY }}
+          repository: termenbox/termenbox-ledger
+          permissions: '{"contents":"write"}'
+
+      - name: What the run landed
+        env:
+          SOURCE_TOKEN: ${{ steps.source.outputs.token }}
+          LEDGER_TOKEN: ${{ steps.ledger.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.pick.outputs.action }}
+          PR: ${{ needs.pick.outputs.pr }}
+          SHA: ${{ needs.pick.outputs.sha }}
+        run: node flow/lander.mjs record

@@ -16,7 +16,7 @@ const state = flow.flowState({
   // no path to job map exists, so a green context is read as evidence that ran
   ran: true,
   // the review posts no verdict yet, so a head that passes CI waits at needs:review
-  reviews: [],
+  reviews: facts.reviews ?? [],
   rounds: 0,
   restarts: 0,
 });

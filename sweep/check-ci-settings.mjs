@@ -21,6 +21,7 @@ const expectation = (name) => {
     environments: x.environments,
     issues: x.issues,
     collaborators: x.collaborators,
+    admins: x.admins,
   };
 };
 export const WORKER_URL = CFG.workerUrl;
@@ -30,6 +31,9 @@ export const R2_PROBE_URL = 'https://dl.termenbox.dev/health.txt';
 // read, bar one issue write on the review repo.
 export const GATED_ENVIRONMENTS = ['approve-beta', 'approve-stable', 'cloud'];
 export const BRANCH_ONLY_ENVIRONMENTS = ['beta', 'stable', 'security', 'ledger-record'];
+// No reviewer stands in front of these: the branch policy alone keeps their key from a branch's run, so each deploys
+// from main only and holds exactly its named secrets (the lander).
+export const UNGATED_ENVIRONMENTS = { 'auto-land': ['LANDER_APP_ID', 'LANDER_APP_KEY'] };
 export const REPOS = { ci: expectation('termenbox-ci'), private: expectation('termenbox-source') };
 // Read anonymously (a pull token, then a tag list): it needs no `read:packages` scope and proves the package is public.
 export const EXPECTED = { r2Status: 200 };
@@ -63,7 +67,9 @@ export function gather(get, repo, spec) {
   if (spec.environments) {
     s.environments = r('/environments');
     s.branchPolicies = {};
-    for (const e of [...GATED_ENVIRONMENTS, ...BRANCH_ONLY_ENVIRONMENTS]) s.branchPolicies[e] = r(`/environments/${e}/deployment-branch-policies`);
+    for (const e of [...GATED_ENVIRONMENTS, ...BRANCH_ONLY_ENVIRONMENTS, ...Object.keys(UNGATED_ENVIRONMENTS)]) s.branchPolicies[e] = r(`/environments/${e}/deployment-branch-policies`);
+    s.envSecrets = {};
+    for (const e of Object.keys(UNGATED_ENVIRONMENTS)) s.envSecrets[e] = r(`/environments/${e}/secrets`);
   }
   return s;
 }
@@ -89,20 +95,30 @@ export function evaluate(s, spec) {
   if (typeof spec.collaborators === 'number') {
     need('collaborator-count', Array.isArray(s.collaborators) && s.collaborators.length === spec.collaborators);
   }
+  if (typeof spec.admins === 'number') {
+    need('admin-count', Array.isArray(s.collaborators) && s.collaborators.filter((c) => c.role_name === 'admin').length === spec.admins);
+  }
   need('webhooks-match-worker',
     Array.isArray(s.hooks) && sameSet(s.hooks.map((h) => h?.config?.url), spec.hooks));
   need('repo-secrets-match-list',
     !!s.secrets && sameSet((s.secrets.secrets ?? []).map((x) => x.name), spec.secrets));
   if (spec.environments) {
     const envs = s.environments?.environments ?? [];
+    const mainOnly = (e, env) => env?.deployment_branch_policy?.custom_branch_policies === true &&
+      sameSet((s.branchPolicies?.[e]?.branch_policies ?? []).map((b) => b.name), ['main']);
+    for (const [e, names] of Object.entries(UNGATED_ENVIRONMENTS)) {
+      const env = envs.find((x) => x.name === e);
+      need(`environment-${e}-exists`, !!env);
+      need(`environment-${e}-branch-policy-main`, mainOnly(e, env));
+      need(`environment-${e}-secrets-match-list`,
+        !!s.envSecrets?.[e] && sameSet((s.envSecrets[e].secrets ?? []).map((x) => x.name), names));
+    }
     for (const e of [...GATED_ENVIRONMENTS, ...BRANCH_ONLY_ENVIRONMENTS]) {
       const env = envs.find((x) => x.name === e);
       const reviewers = (env?.protection_rules ?? []).find((p) => p.type === 'required_reviewers');
       need(`environment-${e}-exists`, !!env);
       if (GATED_ENVIRONMENTS.includes(e)) need(`environment-${e}-required-reviewer`, (reviewers?.reviewers ?? []).length > 0);
-      need(`environment-${e}-branch-policy-main`,
-        env?.deployment_branch_policy?.custom_branch_policies === true &&
-        sameSet((s.branchPolicies?.[e]?.branch_policies ?? []).map((b) => b.name), ['main']));
+      need(`environment-${e}-branch-policy-main`, mainOnly(e, env));
     }
   }
   return bad;
