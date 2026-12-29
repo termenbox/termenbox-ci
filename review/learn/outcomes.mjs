@@ -76,12 +76,30 @@ function judged(record, overrides) {
 }
 
 /**
+ * The records with each carried one read as the review it carries, at its own head: that review's finder and record
+ * number, where its record is there. What was closed stays with the record that closed it.
+ */
+function reviews(records) {
+  const found = new Map();
+  return records.map((r) => {
+    let out = r;
+    if (r.finder?.skipped === 'carried') {
+      const origin = found.get(`${r.pr} ${r.finder.from}`);
+      out = { ...r, finder: origin?.finder, issue: origin?.issue ?? r.issue, closed: [] };
+    }
+    found.set(`${r.pr} ${r.head}`, out);
+    return out;
+  });
+}
+
+/**
  * `{ cases, left }`. A later re-fix or revert makes a change whose last run passed a faulty candidate. The wrong mark,
  * an override and a refutation each speak of the head that was reviewed; a change that a later fix names is never
  * proposed as clean.
  */
 export function outcomes({ api = ghApi, source, ref }) {
-  const { records, unreadable } = readRecords(api);
+  const { records: stored, unreadable } = readRecords(api);
+  const records = reviews(stored);
   const overrides = readOverrides(api);
   const last = new Map(records.map((r) => [r.pr, r]));
   const left = { 'no-record': 0, 'not-passed': 0, 'no-model': 0, unreadable: unreadable + overrides.unreadable };

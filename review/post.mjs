@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { openChange } from './change.mjs';
-import { carriable, effects, judge, redact, verdict } from './verdict.mjs';
+import { carriable, damaged, effects, judge, redact, verdict } from './verdict.mjs';
 
 const REPO = 'termenbox/termenbox-security';
 const ISSUES = `repos/${REPO}/issues`;
@@ -119,14 +119,21 @@ function deliver(api, title, content) {
 
 /**
  * A head whose change was reviewed already: the stored verdict is moved to it, the findings stay as they are. False,
- * with nothing stored, when the store no longer holds what the review job was shown.
+ * with nothing stored, when the store no longer holds what the review job was shown, or is damaged (no verdict).
  */
 function carryOver({ api, issue, state, finder, out }) {
   const { last } = state;
-  if (!state.open || !carriable(last) || last.head !== finder.from || last.carry.patch !== finder.carry?.patch || last.carry.intent !== finder.carry.intent) return false;
-  try {
-    writeFileSync(join(out, 'judged.json'), JSON.stringify({ verdict: last.verdict, why: last.why, open: state.open, nits: state.nits, closed: [] }));
-  } catch { /* the record then has no verdict */ }
+  const record = (judged) => {
+    try {
+      writeFileSync(join(out, 'judged.json'), JSON.stringify(judged));
+    } catch { /* the record then has no verdict */ }
+  };
+  if (damaged(state.open)) {
+    record({ verdict: 'no-verdict', why: 'open-findings-unreadable' });
+    return false;
+  }
+  if (!carriable(last) || last.head !== finder.from || ['patch', 'intent', 'inputs'].some((k) => last.carry[k] !== finder.carry?.[k])) return false;
+  record({ verdict: last.verdict, why: last.why, open: state.open, nits: state.nits, closed: [] });
   try {
     api('PATCH', `${ISSUES}/${issue.number}`, { body: render({ ...state, last: { ...last, head: finder.head } }) });
     return true;

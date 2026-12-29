@@ -56,7 +56,9 @@ export async function relay({ repo, number, gitDir, authors, api, start, anchor 
     if (pr.state !== 'open' || pr.draft !== false) return 'skipped';
     const head = pr.head.sha;
     const post = async (word) => {
-      const [state, description] = STATUS[word];
+      // a change into another branch was read against that branch, so it gets no success
+      const passable = typeof pr.base.ref === 'string' && pr.base.ref === pr.base.repo?.default_branch;
+      const [state, description] = STATUS[word === 'pass' && !passable ? 'no-verdict' : word];
       await api('POST', `repos/${repo}/statuses/${head}`, { state, context: 'review', description });
       return 'posted';
     };

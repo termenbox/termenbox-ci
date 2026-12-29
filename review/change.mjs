@@ -73,7 +73,9 @@ export function openChange({ gitDir, scratch, baseTip, head }) {
    */
   function patchId() {
     const text = git(['diff', '-M', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', base, head, '--']).toString('latin1');
-    return createHash('sha256').update(text.replace(/^index .*\n/gm, '').replace(/^@@ .*$/gm, '@@'), 'latin1').digest('hex');
+    // split on `\n` alone: a bare carriage return is text of a line, not the start of one
+    const kept = text.split('\n').filter((l) => !l.startsWith('index ')).map((l) => (l.startsWith('@@ ') ? '@@' : l));
+    return createHash('sha256').update(kept.join('\n'), 'latin1').digest('hex');
   }
 
   /** The regular files of both commits under `dir/base` and `dir/head`; symlinks and submodules are left out. */

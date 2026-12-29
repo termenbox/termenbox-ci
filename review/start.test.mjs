@@ -13,7 +13,8 @@ const root = mkdtempSync(join(tmpdir(), 'review-start-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const HEAD = 'a'.repeat(40);
-const ready = (description = 'needs:review') => [{ context: 'flow', description }];
+const APP = 'reporter[bot]';
+const ready = (description = 'needs:review', login = APP) => [{ context: 'flow', description, creator: { login } }];
 const pr = (number, sha = HEAD, more = {}) => ({ number, draft: false, head: { sha }, ...more });
 
 function fake(prs, statuses = {}, runs = []) {
@@ -22,6 +23,7 @@ function fake(prs, statuses = {}, runs = []) {
   return {
     posted,
     dispatched,
+    config: async () => ({ status_app: APP }),
     pulls: async () => prs,
     statuses: async (sha) => statuses[sha] ?? [],
     runs: async () => ({ workflow_runs: runs }),
@@ -51,6 +53,24 @@ test('only a ready head that waits for review starts one', async () => {
   }
   const draft = fake([pr(1, HEAD, { draft: true })], { [HEAD]: ready() });
   assert.equal(await startNext({ api: draft, enabled: true }), 0);
+});
+
+test('a state that another account wrote starts none', async () => {
+  const api = fake([pr(1)], { [HEAD]: ready('needs:review', 'other[bot]') });
+  assert.equal(await startNext({ api, enabled: true }), 0);
+  const unnamed = fake([pr(1)], { [HEAD]: [{ context: 'flow', description: 'needs:review' }] });
+  unnamed.config = async () => ({});
+  assert.equal(await startNext({ api: unnamed, enabled: true }), 0);
+});
+
+test('the job that runs code of the source may start nothing, and the job that may start runs none', () => {
+  const text = readFileSync(new URL('../.github/workflows/pr-ready.yaml', import.meta.url), 'utf8');
+  const jobs = text.slice(text.indexOf('\njobs:')).split(/^ {2}(?=[\w-]+:$)/m).slice(1);
+  const classify = jobs.find((j) => j.includes('node flow/run.mjs'));
+  assert.doesNotMatch(classify, /actions:\s*write|review\/start/);
+  const [start, ...more] = jobs.filter((j) => /actions:\s*write/.test(j));
+  assert.deepEqual(more, []);
+  assert.deepEqual(start.match(/node \S+/g), ['node review/start.mjs']);
 });
 
 test('one start a pass, none while a review runs or the daily cap is spent, and the head is kept for later', async () => {

@@ -65,8 +65,8 @@ export function fileAt(gitDir, tip, path) {
 /**
  * The finder's record, or `{ refused }` before any model call. `rulesTip` is the replay's: an old change is judged by
  * the rules of that commit, not of its own base. `lessons` is the replay's too: a set to try in place of the merged one.
- * The live job gives neither. `last` is the stored review of an earlier head: the same patch and intent, with only base
- * merges in between, asks no model and takes its verdict.
+ * The live job gives neither. `last` is the stored review of an earlier head: the same patch, intent and base-side inputs,
+ * with only base merges in between, asks no model and takes its verdict.
  */
 export async function finderStage({ pr, gitDir, work, starts, now, client, key, rulesTip, lessons, last }) {
   if (pr?.head?.repo?.full_name !== SOURCE) return { refused: 'foreign-head' };
@@ -87,8 +87,14 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
   if (scope) return { ...record, skipped: scope };
   if (change.changed.every((p) => p.endsWith('.md'))) return { ...record, skipped: 'docs-only' };
   const { intentText, asked, left } = chooseIntent(change, pr.head.ref);
-  const carry = { patch: change.patchId(), intent: createHash('sha256').update(intentText).digest('hex') };
-  if (carriable(last) && last.carry.patch === carry.patch && last.carry.intent === carry.intent && onlyBaseMerges({ gitDir, scratch: work, from: last.head, to: change.head, tip: baseTip(pr, gitDir) })) {
+  const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
+  const paths = mapped(fileAt(gitDir, rulesTip ?? change.base, MAP), change.changed);
+  const asking = choose(lessons ?? parse(fileAt(gitDir, rulesTip ?? change.base, LESSONS)), change.changed);
+  const digest = (s) => createHash('sha256').update(s).digest('hex');
+  // what the base gives the review of this change; a lesson's counts are no part of it, nor is their order
+  const inputs = digest(JSON.stringify([passes, paths, asking.map((l) => [l.id, l.question]).sort()]));
+  const carry = { patch: change.patchId(), intent: digest(intentText), inputs };
+  if (carriable(last) && ['patch', 'intent', 'inputs'].every((k) => last.carry[k] === carry[k]) && onlyBaseMerges({ gitDir, scratch: work, from: last.head, to: change.head, tip: baseTip(pr, gitDir) })) {
     return { ...record, skipped: 'carried', from: last.head, carry };
   }
   const cap = startReview(starts, now);
@@ -96,9 +102,6 @@ export async function finderStage({ pr, gitDir, work, starts, now, client, key, 
 
   const trees = change.writeTrees(join(work, 'trees'));
   const { diff, included } = diffText(change);
-  const passes = passesFor(change, rulesTip ? execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${rulesTip}:.github/process.json`], { encoding: 'utf8' }) : change.read(change.base, '.github/process.json'));
-  const paths = mapped(fileAt(gitDir, rulesTip ?? change.base, MAP), change.changed);
-  const asking = choose(lessons ?? parse(fileAt(gitDir, rulesTip ?? change.base, LESSONS)), change.changed);
   const ids = asking.map((l) => l.id);
   // only a lesson that was shown can be named
   const known = ({ lesson, ...f }) => (ids.includes(lesson) ? { ...f, lesson } : f);

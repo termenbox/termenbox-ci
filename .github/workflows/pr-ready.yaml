@@ -43,8 +43,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      # to start the review workflow of this repo
-      actions: write
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
 
@@ -72,6 +70,37 @@ jobs:
           SOURCE_TOKEN: ${{ steps.source.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node flow/run.mjs
+
+  # apart from the job above, which runs code of the source: only this one may start a workflow
+  start:
+    name: Start review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # to start the review workflow of this repo
+      actions: write
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            flow
+            review
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Token to read pull requests and their state
+        id: source
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read","pull_requests":"read","statuses":"write"}'
 
       # switched off in the script: until then it reads and starts nothing
       - name: Start the review of a ready, green head

@@ -44,7 +44,7 @@ async function run({ repoName = PRICES, head = small, pr = {}, authors = ['owner
     if (fail(method, path)) throw new Error(`boom ${SECRET}`);
     if (method === 'GET') {
       assert.equal(path, `repos/${repoName}/pulls/7`);
-      return { number: 7, state: 'open', draft: false, user: { login: 'publisher[bot]' }, head: { sha: head }, base: { sha: base }, title: SECRET, body: SECRET, ...pr };
+      return { number: 7, state: 'open', draft: false, user: { login: 'publisher[bot]' }, head: { sha: head }, base: { sha: base, ref: 'main', repo: { default_branch: 'main' } }, title: SECRET, body: SECRET, ...pr };
     }
     assert.equal(path, `repos/${repoName}/statuses/${head}`);
     posted.push(body);
@@ -59,6 +59,13 @@ test('a price change within bounds passes without a model', async () => {
   const r = await run();
   assert.deepEqual([r.said, r.states, r.started], ['posted', ['success: pass'], []]);
   assert.equal(r.posted[0].context, 'review');
+});
+
+test('a change into another branch than the default one gets no success', async () => {
+  for (const to of [{ sha: base, ref: 'side', repo: { default_branch: 'main' } }, { sha: base, ref: 'main' }]) {
+    const r = await run({ pr: { base: to } });
+    assert.deepEqual(r.states, ['error: no verdict']);
+  }
 });
 
 test('a jump and a dropped model hold and an extra file blocks, without a model', async () => {
