@@ -174,6 +174,9 @@ function seatGap(seats, changed, passes) {
  * `{ name: 'pass' | 'fail' | 'hold' | ... }`, `wanted` the gate names the profile expects. `asked` names the acceptance items
  * given to the referee (empty when there is no recorded intent); one it did not answer holds the head.
  */
+/** The stored last review, when its verdict may stand for another head: it has one and says what it was given. */
+export const carriable = (last) => ['pass', 'block', 'hold'].includes(last?.verdict) && [last.carry?.patch, last.carry?.intent].every((x) => typeof x === 'string');
+
 export function verdict({ open, unreadable, gates = {}, wanted, models, skipped, seats, changed, passes = 1, items = [], asked, malformed }) {
   const readable = Array.isArray(open);
   if (readable && open.some((f) => f.security)) return { verdict: 'hold', why: 'security' };
