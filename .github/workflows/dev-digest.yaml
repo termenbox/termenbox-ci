@@ -29,7 +29,7 @@ concurrency:
 jobs:
   # The weekly lines about the reviewer: counts only, read from the private review repo. Its own job, because the key it
   # holds can write: this job takes no checkout of the source repo,
-  # so the line on passed changes that were later re-fixed reads "not read".
+  # so the line on passed changes that were later re-fixed reads "not read"; the replay line does too.
   review-lines:
     name: Lines about the reviewer
     if: inputs.kind == 'weekly' || github.event.schedule == '45 5 * * 1'
@@ -123,7 +123,7 @@ jobs:
         run: |
           git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
 
-      # sealed by the job above; absent on a daily run or when that job failed, and the digest then says so
+      # sealed by the job above; absent on a daily run or when that job failed; the weekly report then reads the lines as not read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         continue-on-error: true
         with:

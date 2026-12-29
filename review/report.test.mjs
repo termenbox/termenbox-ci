@@ -92,9 +92,38 @@ test('the lines go to the file and only a word to the log', () => {
   assert.deepEqual(said, ['report: done', 'report: failed']);
 });
 
-test('the digest job that holds the review repo key takes no source checkout and runs none of its scripts', () => {
-  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+// An allow list: whatever else reaches this job (another checkout, a clone, a script) must be named here first.
+function keyJobFaults(text) {
   const job = text.slice(text.indexOf('\n  review-lines:'), text.indexOf('\n  digest:'));
-  assert.ok(job.includes('review/report.mjs'));
-  assert.doesNotMatch(job, /checkout-private|--source/);
+  const uses = [...job.matchAll(/uses: (\S+)/g)].map((m) => m[1].split('@')[0].replace('termenbox/termenbox-ci/.github/actions/', ''));
+  const runs = [...job.matchAll(/^( +)(?:- )?run: (\|\n(?:\1 .*\n)+|.*\n)/gm)].flatMap((m) => m[2].replace(/^\|\n/, '').trim().split('\n').map((l) => l.trim()));
+  const faults = [];
+  if (uses.join() !== 'setup-quiet,actions/checkout,actions/setup-node,app-token,actions/upload-artifact,finish') faults.push('uses');
+  if (/repository: (?!termenbox\/termenbox-security\n)|\n +ref:/.test(job)) faults.push('checkout');
+  const allowed = [
+    'node harness/review/report.mjs --out "$RUNNER_TEMP/review.json"',
+    'mkdir -p "$RUNNER_TEMP/sealed"',
+    'openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/review.json" -out "$RUNNER_TEMP/sealed/review.json.enc"',
+  ];
+  if (runs.join('\n') !== allowed.join('\n')) faults.push('run');
+  return faults;
+}
+
+test('the digest job that holds the review repo key runs only this repo, step by step', () => {
+  const text = readFileSync(new URL('../.github/workflows/dev-digest.yaml', import.meta.url), 'utf8');
+  assert.deepEqual(keyJobFaults(text), []);
+  const at = '      - uses: actions/setup-node';
+  const broken = (from, to) => keyJobFaults(text.slice(0, text.indexOf('\n  review-lines:')) + text.slice(text.indexOf('\n  review-lines:')).replace(from, to));
+  assert.deepEqual(broken(at, `      - uses: actions/checkout@abc\n        with:\n          repository: termenbox/termenbox-source\n${at}`), ['uses', 'checkout']);
+  assert.deepEqual(broken('          path: harness\n', '          path: harness\n          repository: termenbox/termenbox-source\n'), ['checkout']);
+  assert.deepEqual(broken(at, `      - run: git clone x source && node source/scripts/x.mjs\n${at}`), ['run']);
+  assert.deepEqual(broken(at, `      - uses: ./source/action\n${at}`), ['uses']);
+  assert.deepEqual(broken('mkdir -p "$RUNNER_TEMP/sealed"\n', 'mkdir -p "$RUNNER_TEMP/sealed"\n          git clone x source\n'), ['run']);
+  assert.deepEqual(broken('review.json"\n', 'review.json" --source source\n'), ['run']);
+});
+
+test('without a source checkout the report never looks for outcomes', () => {
+  let looked = 0;
+  report({ api: () => [], week: '2026-12-21', found: () => { looked += 1; return { cases: [] }; } });
+  assert.equal(looked, 0);
 });
