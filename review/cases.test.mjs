@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { propose } from './cases.mjs';
+import { heldOut, planted, propose } from './cases.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'review-cases-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -101,6 +101,48 @@ test('the command writes the proposals to the named file and prints counts only'
   const { dir } = history();
   const out = join(dir, '..', 'cases.json');
   const printed = execFileSync(process.execPath, [fileURLToPath(new URL('./cases.mjs', import.meta.url)), '--source', dir, '--ref', 'HEAD', '--out', out], { encoding: 'utf8' });
-  assert.equal(printed, 'faulty 2, clean 2, left out: hard-stop 1, docs-only 1, unreadable 0, not-found 1\n');
-  assert.equal(JSON.parse(readFileSync(out, 'utf8')).cases.length, 4);
+  const { cases } = JSON.parse(readFileSync(out, 'utf8'));
+  const held = (label) => cases.filter((c) => c.label === label && c.heldOut).length;
+  assert.equal(printed, `faulty 2, clean 2, left out: hard-stop 1, docs-only 1, unreadable 0, not-found 1\nheld out: faulty ${held('faulty')}, clean ${held('clean')}\n`);
+  assert.equal(cases.length, 4);
+  assert.deepEqual(cases.map((c) => c.heldOut === true), cases.map((c) => heldOut(c.head)));
+});
+
+test('a traced fix makes a faulty case, and an unclean change is not proposed as clean', () => {
+  const { dir, commit } = repo();
+  commit('chore: start', FLOW);
+  const first = commit('feat: one (#1)', { 'a.js': '1\n' }, 1);
+  commit('feat: two (#2)', { 'b.js': '1\n' }, 2);
+  const fix = commit('fix: one, naming nothing (#3)', { 'a.js': '2\n' }, 3);
+  commit('feat: late (#4)', { 'd.js': '1\n' }, 30);
+  const { cases } = run(dir, { traced: [{ pr: 1, by: [3] }], unclean: [2] });
+  assert.deepEqual(cases.filter((c) => c.label === 'faulty').map((c) => [c.head, c.source]), [[first, { kind: 'traced', pr: 1, by: [{ pr: 3, sha: fix }] }]]);
+  assert.deepEqual(cases.filter((c) => c.label === 'clean').map((c) => c.source.pr), [3]);
+  assert.equal(run(dir, { traced: [{ pr: 9, by: [3] }] }).left['not-found'], 1);
+  // no file in common, and a fix that came first
+  assert.throws(() => run(dir, { traced: [{ pr: 2, by: [3] }] }), /cannot be a fix/);
+  assert.throws(() => run(dir, { traced: [{ pr: 3, by: [1] }] }), /cannot be a fix/);
+});
+
+test('a planted fault is a commit of its own, the same each time', () => {
+  const { dir, commit } = repo();
+  const base = commit('chore: start', { ...FLOW, 'a.js': 'one\ntwo\nthree\n', 'guarded/g.js': '1\n' });
+  const list = [{ base, edits: [{ path: 'a.js', at: 1, remove: 1, insert: ['ONE', 'more'] }, { path: 'a.js', at: 3, remove: 1, insert: [] }] }];
+  const [made] = planted({ source: dir, ref: 'HEAD', list });
+  assert.deepEqual(planted({ source: dir, ref: 'HEAD', list }), [made]);
+  assert.deepEqual([made.label, made.tier, made.base, made.confirmed], ['faulty', 'planted', base, false]);
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  assert.equal(git('show', `${made.head}:a.js`), 'ONE\nmore\ntwo\n');
+  assert.equal(git('rev-parse', 'HEAD').trim(), base);
+  assert.equal(git('status', '--porcelain'), '');
+  const one = (edit) => planted({ source: dir, ref: 'HEAD', list: [{ base, edits: [{ at: 1, remove: 1, insert: ['x'], ...edit }] }] });
+  assert.throws(() => one({ path: 'guarded/g.js' }), /hard-stop/);
+  assert.throws(() => one({ path: 'none.js' }), /no such file/);
+  assert.throws(() => one({ path: 'a.js', at: 9 }), /outside the file/);
+  assert.throws(() => one({ path: 'a.js', insert: ['one'] }), /change nothing/);
+  // on top of a later change: the case holds that change and the fault
+  const later = commit('feat: more (#1)', { 'b.js': 'new\n' }, 1);
+  const [both] = planted({ source: dir, ref: 'HEAD', list: [{ base, from: later, edits: list[0].edits }] });
+  assert.equal(git('diff', '--name-only', base, both.head), 'a.js\nb.js\n');
+  assert.equal(git('rev-parse', `${both.head}^`).trim(), base);
 });
