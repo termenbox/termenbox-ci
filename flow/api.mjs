@@ -3,8 +3,8 @@ const API = 'https://api.github.com';
 const SOURCE = `${API}/repos/termenbox/termenbox-source`;
 const CI = `${API}/repos/termenbox/termenbox-ci`;
 
-export async function call(token, url, body) {
-  const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(30_000) });
+export async function call(token, url, body, method = body ? 'POST' : 'GET') {
+  const res = await fetch(url, { method, body: body && JSON.stringify(body), headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw Object.assign(new Error(`api: ${res.status}`), { status: res.status });
   return res.json();
 }

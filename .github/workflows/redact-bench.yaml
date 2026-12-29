@@ -1,0 +1,92 @@
+name: Redact bench
+
+# The masking speed and allocation reading (plan multilingual-secret-detection): it builds one source ref's server tests
+# in release and runs the bench of redact/bench.rs alone, several times. Only its BENCH rows (row names and numbers)
+# reach the log; every build and test output goes to a file that is uploaded encrypted. Never add a pull_request
+# trigger: a fork PR could change this file and print the checkout.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref to measure (a branch, tag or sha of termenbox-source)
+        default: develop
+      runs:
+        description: How many times to run the bench
+        default: '5'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - id: rt-src
+        name: Token for the next step (contents)
+        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read"}'
+      - name: Check out the ref
+        env:
+          TOKEN: ${{ steps.rt-src.outputs.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set +x
+          git -c credential.helper= clone --quiet "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" src >/dev/null 2>&1
+          git -C src remote set-url origin https://github.com/termenbox/termenbox-source.git
+          sha=$(git -C src rev-parse --verify --quiet --end-of-options "origin/$REF^{commit}" || git -C src rev-parse --verify --quiet --end-of-options "$REF^{commit}") || { echo "no such ref"; exit 1; }
+          git -C src checkout --quiet --detach "$sha" >/dev/null 2>&1 || { echo "checkout failed"; exit 1; }
+          echo "checked out $(printf '%.8s' "$sha")"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 9
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - name: Build the server tests (output withheld)
+        id: build
+        run: |
+          set +e
+          (cd src && pnpm install --frozen-lockfile && (cd packages/client && pnpm run build) && timeout 40m cargo test --release -p termenbox-server --lib --no-run) > build.log 2>&1
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+      - name: Run the bench (rows only)
+        id: bench
+        if: steps.build.outputs.exit == '0'
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set +e
+          case "$RUNS" in ''|*[!0-9]*) RUNS=5 ;; esac
+          status=0
+          for i in $(seq 1 "$RUNS"); do
+            (cd src && timeout 10m cargo test --release -p termenbox-server --lib what_the_cleaning_order_allocates -- --nocapture --test-threads=1) > run.log 2>&1 || status=1
+            cat run.log >> bench.log
+            echo "run $i" >> results.txt
+            grep -o 'BENCH [a-z] [A-Za-z0-9 -]*: [0-9]* bytes peak in [0-9]* calls, [0-9]* us, [0-9.]*x the input' run.log >> results.txt || status=1
+          done
+          echo "exit=$status" >> "$GITHUB_OUTPUT"
+          tee -a "$GITHUB_STEP_SUMMARY" < results.txt
+      - name: Encrypt logs
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          test -n "$LOG_KEY" || { echo "LOG_KEY is not set; logs are not uploaded"; exit 1; }
+          touch build.log bench.log
+          cat build.log bench.log > all.log
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || rm -f all.log.enc
+          rm -f build.log bench.log run.log all.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: redact-bench-log-encrypted
+          path: all.log.enc
+          retention-days: 7
+      - name: Result
+        env:
+          BUILD: ${{ steps.build.outputs.exit }}
+          BENCH: ${{ steps.bench.outputs.exit }}
+        run: test "$BUILD" = 0 && test "$BENCH" = 0
