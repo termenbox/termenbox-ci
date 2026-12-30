@@ -1,0 +1,79 @@
+name: Log collect
+
+# Jobs seal their logs to the public key in .github/keys. After a run of a workflow listed here, this opens the sealed
+# logs, scrubs them and keeps them as clear text in a private repo (scripts/log_collect.py). It runs the default branch's
+# file and script and nothing from the run that started it: the artifacts are data. A workflow that seals or finishes a
+# log, or calls one that does, must be listed (scripts/log-collect.test.mjs checks it).
+
+on:
+  # zizmor: ignore[dangerous-triggers] follows runs of main in this repo only; no code of the followed run is executed
+  workflow_run:
+    types: [completed]
+    branches: [main]
+    workflows:
+      - 'Build CI Image'
+      - 'CI'
+      - 'CI report'
+      - 'CI shuffled'
+      - 'Check Deploy Token Scope'
+      - 'Deploy Cloud Infrastructure'
+      - 'Deploy landing site'
+      - 'Deploy to Cloudflare Pages'
+      - 'Dev digest'
+      - 'Dialog Videos'
+      - 'Docs Media'
+      - 'Docs Media Review'
+      - 'Docs Weekly'
+      - 'PR Review'
+      - 'Pin Freshness'
+      - 'Publish the wiki'
+      - 'Release (beta)'
+      - 'Release (nightly)'
+      - 'Release (stable)'
+      - 'Release freeze'
+      - 'Release re-sign'
+      - 'Status Smoke'
+      - 'Sweep Diagnose'
+      - 'Template Review'
+      - 'go-getter checks'
+      - 'leak-test'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: log-collect-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    # a fork's branch can also be called main
+    if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      # The dispatcher app, installed on the logs repo beside the repositories it already dispatches to. The token is narrowed to the logs repo; nothing read from
+      # an artifact is executed, since the key itself can also write this repo.
+      - name: Mint a token for the logs repo
+        id: logs
+        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        with:
+          app-id: ${{ secrets.DISPATCHER_APP_ID }}
+          app-key: ${{ secrets.DISPATCHER_APP_KEY }}
+          repository: termenbox/termenbox-ci-logs
+          permissions: '{"contents":"write"}'
+      - name: Keep the sealed logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOGS_TOKEN: ${{ steps.logs.outputs.token }}
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: python3 -I -B scripts/log_collect.py
