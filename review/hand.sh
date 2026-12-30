@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hands a file from one job to a later one through a public artifact, with the pair of the log seal: a random key encrypts
-# the file, the public key encrypts that key.
+# the file, the public key encrypts that key. This gives secrecy, not authenticity: anyone with the public key can
+# make such a pair, so never trust an opened file because it opened.
 #   bash review/hand.sh seal <file> <dir>          writes <dir>/<name>.enc and <dir>/<name>.key.enc
 #   bash review/hand.sh open <dir> <name> <out>    needs the private half in LOG_OPEN_KEY; it is piped, never written
 set -euo pipefail

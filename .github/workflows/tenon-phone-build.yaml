@@ -70,7 +70,7 @@ jobs:
             VITE_TENON=1 VITE_OUT_DIR=dist-tenon npx vite build || exit 1
           ) > build.log 2>&1
           echo "exit=$?" >> "$GITHUB_OUTPUT"
-      # the public half of the log seal, checked out after the build so the built ref cannot swap it
+      # the public half of the log seal, checked out after the build, away from the built tree (the build could still tamper with its own bundle)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.build.outputs.exit == '0'
         with:

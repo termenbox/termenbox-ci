@@ -136,8 +136,8 @@ jobs:
       # The passing-test list for scripts/spec-trace.sh --passed: one "<path>::<name>" per line (vitest: the file path
       # relative to the repo, then "suite > case"). Test names are file and function names, so the list goes into the
       # encrypted artifact only. Rust tests are not listed yet (phase0-gaps.md, P0-G2).
-      # The ci repo's gate, once the owner merges it: download and decrypt `coverage-detail-encrypted`, extract
-      # passed.txt, and run `SPEC_TRACE_PASSED=passed.txt sh scripts/land.sh <PR#>` or
+      # The ci repo's gate, once the owner merges it: open the `coverage` log of the run (one text file), take its
+      # `=== passed.txt` section, and run `SPEC_TRACE_PASSED=passed.txt sh scripts/land.sh <PR#>` or
       # `sh scripts/spec-trace.sh --passed passed.txt` in a checkout of the PR head.
       - name: Passing-test list (vitest packages)
         if: always()
