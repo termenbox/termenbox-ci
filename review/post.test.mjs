@@ -335,7 +335,7 @@ test('the jobs with the review repo key hold no model key, read the source token
   for (const [name, issues] of [['open', 'read'], ['post', 'write']]) {
     const job = jobText(name);
     assert.deepEqual(permissions(name), ['contents: read']);
-    assert.deepEqual([...new Set([...job.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort(), ['LOG_KEY', 'PUBLISHER_APP_ID', 'PUBLISHER_APP_KEY']);
+    assert.deepEqual([...new Set([...job.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))].sort(), [...(name === 'post' ? ['LOG_OPEN_KEY'] : []), 'PUBLISHER_APP_ID', 'PUBLISHER_APP_KEY']);
     assert.deepEqual([...job.matchAll(/permissions: '(.*)'/g)].map((m) => m[1]), [`{"issues":"${issues}"}`]);
     assert.match(job, /repository: termenbox\/termenbox-security\n/);
   }

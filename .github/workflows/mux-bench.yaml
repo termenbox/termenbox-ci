@@ -160,21 +160,17 @@ jobs:
                   col = lambda i: [x[i] for x in r]
                   print(f"| {v.upper()} | {len(r)} | {st.median(col(0)):.2f} | {st.median(col(1)):.0f} | {st.median(col(2)):.0f} | {st.median(col(3)):.0f}, {max(col(3)):.0f} |")
           P
-      - name: Encrypt logs
+      - name: Gather the log
         if: always()
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch build.log bench.err
-          cat build.log bench.err > all.log
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
-          rm -f build.log bench.err all.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+          cat build.log bench.err > "$RUNNER_TEMP/quiet.log"
+          rm -f build.log bench.err
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          name: mux-bench-log-encrypted
-          path: all.log.enc
-          retention-days: 7
+          name: mux-bench
+          status: ${{ job.status }}
       - name: Result
         env:
           MODE: ${{ inputs.mode }}

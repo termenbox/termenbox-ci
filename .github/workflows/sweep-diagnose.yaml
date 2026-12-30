@@ -58,6 +58,5 @@ jobs:
       - if: always()
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: diagnose
           status: ${{ job.status }}

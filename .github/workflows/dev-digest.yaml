@@ -59,29 +59,25 @@ jobs:
       - name: Save the reads and seal them
         env:
           GH_TOKEN: ${{ steps.reviews.outputs.token }}
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           node harness/review/report.mjs --save-reads "$RUNNER_TEMP/reads.json"
-          mkdir -p "$RUNNER_TEMP/sealed"
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/reads.json" -out "$RUNNER_TEMP/sealed/reads.json.enc"
+          bash harness/review/hand.sh seal "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: digest-review-sealed
-          path: ${{ runner.temp }}/sealed/reads.json.enc
+          path: ${{ runner.temp }}/sealed
           retention-days: 1
           if-no-files-found: ignore
 
       - if: always()
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: digest-review
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.PUBLISHER_APP_KEY }}
 
@@ -140,10 +136,10 @@ jobs:
       - name: Open the reads of the review repo
         continue-on-error: true
         env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
         run: |
-          f="$RUNNER_TEMP/sealed/reads.json.enc"; [ -f "$f" ] || exit 0
-          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/reads.json" || rm -f "$RUNNER_TEMP/reads.json"
+          [ -f "$RUNNER_TEMP/sealed/reads.json.enc" ] || exit 0
+          bash harness/review/hand.sh open "$RUNNER_TEMP/sealed" reads.json "$RUNNER_TEMP/reads.json" || rm -f "$RUNNER_TEMP/reads.json"
           rm -rf "$RUNNER_TEMP/sealed"
 
       # no secret in this step: it runs scripts of the source repo, to tell which passed changes were later re-fixed
@@ -224,13 +220,11 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: digest-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.TELEGRAM_BOT_TOKEN }}
             ${{ secrets.TELEGRAM_CHAT_ID }}

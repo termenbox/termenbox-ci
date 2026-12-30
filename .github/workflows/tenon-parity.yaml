@@ -104,21 +104,17 @@ jobs:
           done
           { echo '```'; cat ../../../counts.txt ../../../failing.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "exit=$rc" >> "$GITHUB_OUTPUT"
-      - name: Encrypt logs
+      - name: Gather the log
         if: always()
-        env:
-          LOG_KEY: ${{ secrets.LOG_KEY }}
         run: |
           touch build.log
-          cat build.log out-*.txt err-*.txt > all.log 2>/dev/null
-          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in all.log -out all.log.enc 2>/dev/null || true
-          rm -f build.log out-*.txt err-*.txt all.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+          cat build.log out-*.txt err-*.txt > "$RUNNER_TEMP/quiet.log" 2>/dev/null || true
+          rm -f build.log out-*.txt err-*.txt
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          name: tenon-parity-log-encrypted
-          path: all.log.enc
-          retention-days: 7
+          name: tenon-parity
+          status: ${{ job.status }}
       - name: Result
         env:
           BUILD: ${{ steps.build.outputs.exit }}

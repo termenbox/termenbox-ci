@@ -129,14 +129,12 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: select-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.GITHUB_TOKEN }}
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
 
   release:
@@ -212,12 +210,10 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
-          key: ${{ secrets.LOG_KEY }}
           name: prune-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
-            ${{ secrets.LOG_KEY }}
             ${{ secrets.PUBLISHER_APP_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}
