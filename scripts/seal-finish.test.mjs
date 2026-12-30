@@ -635,3 +635,41 @@ test("the weekly docs job scrubs the publisher key", () => {
   const finish = stepsOf("docs-weekly.yaml", "weekly").find((s) => /\/actions\/finish@/.test(s.uses || ""));
   assert.match(finish.with.secrets, /secrets\.PUBLISHER_APP_KEY/);
 });
+
+// The steps under the silent shell run without pipefail, so a gate that pipes its output must pass on the status itself.
+const quietStep = (run, cwd, env) => {
+  const script = join(cwd, "step.sh");
+  writeFileSync(script, run);
+  return spawnSync("bash", [join(root, "scripts/quiet.sh"), script], { cwd, env: { PATH: process.env.PATH, RUNNER_TEMP: cwd, ...env }, encoding: "utf8" });
+};
+const stub = (file, body) => {
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+};
+
+test("a failing control plane test fails its step, so nothing is deployed", () => {
+  for (const file of ["deploy-control.yaml", "deploy-control-staging.yaml"]) {
+    const run = stepsOf(file, "deploy").find((s) => s.name === "Control plane tests").run;
+    for (const code of [0, 1]) {
+      const t = mkdtempSync(join(tmp, "gate-"));
+      stub(join(t, "npm"), "exit 0");
+      stub(join(t, "npx"), `echo result; exit ${code}`);
+      assert.equal(quietStep(run, t, { PATH: `${t}:${process.env.PATH}` }).status, code, file);
+      assert.match(readFileSync(join(t, "quiet.log"), "utf8"), /^result$/m, file);
+    }
+  }
+});
+
+test("a signed manifest the server binary refuses fails the release step", () => {
+  const run = Object.values(workflow("release-build.yaml").jobs).flatMap((j) => j.steps || [])
+    .find((s) => s.name === "The server binary accepts what was just signed").run;
+  for (const code of [0, 1]) {
+    const t = mkdtempSync(join(tmp, "verify-"));
+    for (const d of ["dist", "keys"]) mkdirSync(join(t, d));
+    writeFileSync(join(t, "keys/release-keys.txt"), "");
+    writeFileSync(join(t, "dist/manifest.json"), "{}\n");
+    // accepts the manifest once and refuses the changed copy
+    stub(join(t, "dist/termenbox-server-x86_64-linux"), `case "$2" in dist/*) echo kid=k; echo version=1; exit ${code} ;; *) exit 1 ;; esac`);
+    assert.equal(quietStep(run, t, { KID: "k", VERSION: "1" }).status, code);
+  }
+});
