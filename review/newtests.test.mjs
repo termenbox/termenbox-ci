@@ -141,7 +141,7 @@ test('the step sits in the client job, holds no key and cannot change or hang it
   assert.ok(step, 'the step is in the client job');
   assert.match(step, /continue-on-error: true/);
   assert.match(step, /timeout-minutes: \d+/);
-  assert.match(step, /if: github\.event\.client_payload\.event == 'pull_request'/);
+  assert.match(step, /if: \(inputs\.event \|\| github\.event\.client_payload\.event\) == 'pull_request'/);
   assert.doesNotMatch(step, /secrets\.|token/i);
   assert.equal(ci.match(/node \S*review\/newtests\.mjs/g).length, 1);
 });
