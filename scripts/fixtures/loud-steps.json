@@ -47,7 +47,7 @@
  "coverage :: coverage :: Result": "4819ce2efa810eb3",
  "coverage :: coverage :: Rust coverage per crate (output withheld)": "a29ca704ebea148d",
  "coverage :: coverage :: Summary, one line per crate or package": "e8620730ed3d67a4",
- "deploy-honeycomb :: plan :: Post the plan": "80c3019c595504d6",
+ "deploy-honeycomb :: plan :: Post the plan": "c24305750fca54ff",
  "deploy-pages :: approve :: echo \"approved\"": "bb0716b423bd9609",
  "deploy-pages :: deploy :: Find the commit of the release tag": "d1d546bf77b83698",
  "deploy-pages :: deploy :: Give the deploy ref check the master and the tag the checkout fetched": "fa847081bf9bdad0",
