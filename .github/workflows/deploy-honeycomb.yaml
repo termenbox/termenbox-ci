@@ -77,6 +77,9 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
 
   apply:
+    defaults:
+      run:
+        shell: quiet {0}
     name: Terraform apply (Honeycomb board)
     needs: plan
     if: inputs.action == 'apply'
@@ -91,6 +94,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_EC2_METADATA_DISABLED: 'true'
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           sha: ${{ inputs.sha }}
@@ -146,3 +150,13 @@ jobs:
           terraform plan -input=false -no-color -out=tfplan >/dev/null 2>&1 || { echo "terraform plan failed"; exit 1; }
           terraform apply -input=false -no-color tfplan 2>&1 | grep -vE 'config_key|api_key|api_token|secret|alert_email|"[^" ]+@[^" ]+"' | tail -20
           test "${PIPESTATUS[0]}" -eq 0
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: deploy-honeycomb-apply
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.HONEYCOMB_CONFIG_API_KEY }}
+            ${{ secrets.HONEYCOMB_ALERT_EMAIL }}
+            ${{ secrets.R2_ACCESS_KEY_ID }}
+            ${{ secrets.R2_SECRET_ACCESS_KEY }}

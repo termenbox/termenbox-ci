@@ -13,7 +13,7 @@ inputs:
   needs: { description: "toJSON(needs), for the aggregating `ci` job: its summary then lists the failed jobs and nothing is posted.", default: '' }
 outputs:
   summary:
-    description: One line (140 characters at most) naming the failed job, its step and first failing tests. Empty unless the job failed.
+    description: One line (140 characters at most) naming the failed job and its step. Empty unless the job failed.
     value: ${{ steps.fail.outputs.summary }}
 runs:
   using: composite

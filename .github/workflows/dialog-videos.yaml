@@ -74,13 +74,6 @@ jobs:
           done
           ls -l "$GITHUB_WORKSPACE/videos"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: dialog-videos
-          path: videos
-          retention-days: 7
-          if-no-files-found: error
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -91,3 +84,15 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.REPORTER_APP_KEY }}
+
+      # The videos leave the job sealed: a tarball takes the quiet log's place, after the log is sealed.
+      - id: pack
+        shell: bash
+        run: |
+          [ -n "$(find videos -type f -print -quit 2>/dev/null)" ] || exit 1
+          tar -czf "$RUNNER_TEMP/quiet.log" videos >/dev/null 2>&1
+      - uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: dialog-videos-files
+      - name: The videos are kept
+        run: test -f "$RUNNER_TEMP/sealed/quiet.log.enc"

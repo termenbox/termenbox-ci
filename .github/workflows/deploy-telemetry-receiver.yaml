@@ -30,6 +30,9 @@ concurrency:
   group: deploy-telemetry-receiver
 jobs:
   terraform:
+    defaults:
+      run:
+        shell: quiet {0}
     name: Terraform ${{ inputs.action }} (telemetry receiver)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -46,6 +49,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_EC2_METADATA_DISABLED: 'true'
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           sha: ${{ inputs.sha }}
@@ -110,4 +114,17 @@ jobs:
           url="https://termenbox-telemetry.${sub}.workers.dev/v1/event"
           sleep 5
           echo "event endpoint: $url"
-          echo "GET status: $(curl -s -o /dev/null -w '%{http_code}' "$url")"
+          echo "GET status: $(curl -s -o /dev/null -w '%{http_code}' "$url")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: deploy-telemetry-receiver
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.TELEMETRY_CLOUDFLARE_API_TOKEN }}
+            ${{ secrets.TELEMETRY_CLOUDFLARE_ACCOUNT_ID }}
+            ${{ secrets.HONEYCOMB_API_KEY }}
+            ${{ secrets.INTERNAL_KEY }}
+            ${{ secrets.BOARD_READ_TOKEN }}
+            ${{ secrets.R2_ACCESS_KEY_ID }}
+            ${{ secrets.R2_SECRET_ACCESS_KEY }}

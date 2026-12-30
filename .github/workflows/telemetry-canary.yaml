@@ -15,6 +15,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   canary:
+    defaults:
+      run:
+        shell: quiet {0}
     name: Send a canary and read it back
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -23,6 +26,7 @@ jobs:
       BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
       TERMENBOX_INTERNAL_KEY: ${{ secrets.INTERNAL_KEY }}
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           sha: ''
@@ -58,3 +62,11 @@ jobs:
           export TELEMETRY_COUNTS_URL="$origin"
           [ -f scripts/telemetry-alert.mjs ] || { echo "UNKNOWN: scripts/telemetry-alert.mjs is not on this commit"; exit 0; }
           node scripts/telemetry-alert.mjs
+      - if: failure() || (always() && github.event_name == 'workflow_dispatch')
+        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: telemetry-canary
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.BOARD_READ_TOKEN }}
+            ${{ secrets.INTERNAL_KEY }}

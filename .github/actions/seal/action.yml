@@ -1,12 +1,12 @@
 name: Seal a silent job's log
-description: For a job that runs pull request code and holds no secret. Names the failure, seals the job's quiet log with the PUBLIC key checked into this repo (a random key encrypts the log, the public key encrypts that key) and uploads it. Only the report job and the owner hold the private half.
+description: For a job that runs pull request code and holds no secret. Names the failed job and step, seals the job's quiet log with the PUBLIC key checked into this repo (a random key encrypts the log, the public key encrypts that key) and uploads it. Only the report job and the owner hold the private half.
 inputs:
   name: { description: Artifact name stem, required: true }
   status: { description: "The calling job's status (job.status). Only `failure` names a failure.", default: '' }
   results: { description: "'true' on a job that runs tests: a marker file in the sealed artifact tells the aggregating job to open the log on success too and post the per-test names. The names are read there, never here: this job holds no key.", default: '' }
 outputs:
   summary:
-    description: One line (140 characters at most) naming the failed job, its step and first failing tests. Empty unless the job failed.
+    description: One line (140 characters at most) naming the failed job and its step. Empty unless the job failed.
     value: ${{ steps.fail.outputs.summary }}
 runs:
   using: composite

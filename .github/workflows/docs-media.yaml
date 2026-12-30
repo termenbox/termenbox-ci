@@ -186,15 +186,6 @@ jobs:
         if: steps.pick.outputs.go == 'true'
         run: node scripts/docs-media-review-page.mjs media
 
-      # A failed render leaves what it kept: the videos that passed and the one the flicker check rejected.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure() && steps.pick.outputs.go == 'true'
-        with:
-          name: docs-media-failed-${{ github.run_id }}
-          path: media
-          retention-days: 3
-          if-no-files-found: ignore
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.pick.outputs.go == 'true'
         with:
@@ -234,6 +225,20 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.REPORTER_APP_KEY }}
+
+      # A failed render leaves what it kept, sealed: the videos that passed and the one the flicker check rejected. A tarball
+      # takes the quiet log's place, after the log is sealed.
+      - if: failure() && steps.pick.outputs.go == 'true'
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find media -type f -print -quit 2>/dev/null)" ] || exit 0
+          rc=0; tar -czf "$RUNNER_TEMP/quiet.log" media >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
+      - if: failure() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: docs-media-failed-${{ github.run_id }}-files
 
   publish:
     name: Preview and open the review

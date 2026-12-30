@@ -606,15 +606,6 @@ jobs:
         if: steps.bin.outputs.cache-hit != 'true'
         run: cargo build --workspace --profile ci --timings
 
-      - name: Keep the build timings
-        if: always() && steps.bin.outputs.cache-hit != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rust-build-timings
-          path: target/cargo-timings/cargo-timing.html
-          retention-days: 3
-          if-no-files-found: ignore
-
       - name: Save the server binary of these sources
         if: github.event.client_payload.event == 'push' && steps.bin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -639,6 +630,20 @@ jobs:
         with:
           name: rust-build-${{ strategy.job-index }}
           status: ${{ job.status }}
+
+      # The build timings leave the job sealed: a tarball takes the quiet log's place, after the log is sealed.
+      - if: always() && steps.bin.outputs.cache-hit != 'true'
+        id: pack
+        shell: bash
+        run: |
+          [ -f target/cargo-timings/cargo-timing.html ] || exit 0
+          rc=0; tar -C target/cargo-timings -czf "$RUNNER_TEMP/quiet.log" cargo-timing.html >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
+
+      - if: always() && steps.bin.outputs.cache-hit != 'true' && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: rust-build-${{ strategy.job-index }}-files
 
   rust-test:
     name: Rust (tests)
@@ -1004,7 +1009,7 @@ jobs:
           [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
           rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
           # 1: a file changed while it was read
-          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
 
       - if: failure() && steps.pack.outputs.packed == 'true'
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1180,7 +1185,7 @@ jobs:
           [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
           rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
           # 1: a file changed while it was read
-          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
 
       - if: failure() && steps.pack.outputs.packed == 'true'
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1301,7 +1306,7 @@ jobs:
           [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
           rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
           # 1: a file changed while it was read
-          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
 
       - if: failure() && steps.pack.outputs.packed == 'true'
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1703,20 +1708,26 @@ jobs:
           mkdir -p "$RUNNER_TEMP/surface"
           node scripts/check-security-surface.mjs --changed "$RUNNER_TEMP/paths.txt" --comment "$RUNNER_TEMP/surface/comment.md"
 
-      - if: github.event.client_payload.event == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: security-surface-comment
-          path: ${{ runner.temp }}/surface
-          retention-days: 1
-          if-no-files-found: ignore
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           name: security-surface-${{ strategy.job-index }}
           status: ${{ job.status }}
+
+      # The comment leaves the job sealed, the same way.
+      - if: github.event.client_payload.event == 'pull_request'
+        id: pack
+        shell: bash
+        run: |
+          [ -s "$RUNNER_TEMP/surface/comment.md" ] || exit 0
+          rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" surface/comment.md >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
+
+      - if: github.event.client_payload.event == 'pull_request' && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: security-surface-${{ strategy.job-index }}-files
 
   # Posts the comment the security-surface job wrote. No source code runs here: the text is data from an artifact.
   security-surface-comment:
@@ -1728,11 +1739,24 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         continue-on-error: true
         with:
-          name: security-surface-comment
-          path: ${{ runner.temp }}/surface
+          name: security-surface-0-files-log-sealed
+          path: ${{ runner.temp }}/surface-sealed
+      # The one member is read by name to stdout: the artifact is data from a job that ran pull request code.
+      - name: Open the sealed comment
+        continue-on-error: true
+        env:
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
+        run: |
+          d="$RUNNER_TEMP/surface-sealed"
+          [ -f "$d/key.enc" ] || exit 0
+          k="$(openssl pkeyutl -decrypt -inkey <(printf '%s\n' "$LOG_OPEN_KEY") -pkeyopt rsa_padding_mode:oaep -in "$d/key.enc")"
+          printf '%s' "$k" | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in "$d/quiet.log.enc" -out "$d/files.tar.gz"
+          mkdir -p "$RUNNER_TEMP/surface"
+          tar -xzOf "$d/files.tar.gz" surface/comment.md > "$RUNNER_TEMP/surface/comment.md"
       - name: Token to comment on the pull request
         id: comment-token
         continue-on-error: true
@@ -1743,7 +1767,6 @@ jobs:
           permissions: '{"issues":"write"}'
       - name: Comment when an edge path changed
         continue-on-error: true
-        shell: bash
         env:
           GH_TOKEN: ${{ steps.comment-token.outputs.token }}
           PR: ${{ github.event.client_payload.pr }}
@@ -1767,6 +1790,7 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.REPORTER_APP_KEY }}
+            ${{ secrets.LOG_OPEN_KEY }}
 
   # The free binary holds no EE code: the five proofs of scripts/check-free-binary.mjs.
   # `tree` and `markers` read the sources, `scan` the built binaries (the EE one must hold the markers, so a scan that
@@ -1865,17 +1889,20 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          manifest-path: packages/server/Cargo.toml
-          command: check licenses advisories
+      - name: Install cargo-deny
+        run: |
+          n=cargo-deny-0.20.2-x86_64-unknown-linux-musl
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$n.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$n.tar.gz"
+          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $RUNNER_TEMP/$n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$n.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 "$n/cargo-deny"
+
+      - name: Licences and advisories
+        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path packages/server/Cargo.toml --all-features check licenses advisories'
 
       # The EE binary has its own dependency set. A branch from before the edition split has no such package.
-      - if: hashFiles('packages/server-ee/Cargo.toml') != ''
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          manifest-path: packages/server-ee/Cargo.toml
-          command: check licenses advisories
+      - name: Licences and advisories (EE)
+        if: hashFiles('packages/server-ee/Cargo.toml') != ''
+        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path packages/server-ee/Cargo.toml --all-features check licenses advisories'
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1926,7 +1953,6 @@ jobs:
       # One CycloneDX SBOM per binary from `cargo metadata`; the free one names no EE crate (gen-sbom.mjs).
       - name: SBOM of each binary
         if: hashFiles('scripts/gen-sbom.mjs') != ''
-        shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/sbom"
           cargo metadata --format-version 1 --locked --manifest-path packages/server/Cargo.toml > "$RUNNER_TEMP/sbom/free.metadata.json"
@@ -1936,20 +1962,26 @@ jobs:
             node scripts/gen-sbom.mjs "$RUNNER_TEMP/sbom/ee.metadata.json" termenbox-server-ee "$RUNNER_TEMP/sbom/termenbox-server-ee.cdx.json"
           fi
 
-      - name: Keep the SBOMs
-        if: hashFiles('scripts/gen-sbom.mjs') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: sbom
-          path: ${{ runner.temp }}/sbom/*.cdx.json
-          retention-days: 3
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           name: sbom-${{ strategy.job-index }}
           status: ${{ job.status }}
+
+      # The SBOMs leave the job sealed, the same way.
+      - if: hashFiles('scripts/gen-sbom.mjs') != ''
+        id: pack
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/sbom"
+          rc=0; tar -czf "$RUNNER_TEMP/quiet.log" ./*.cdx.json >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -le 1 ]; then echo packed=true >> "$GITHUB_OUTPUT"; else echo "::warning::the run files of this job were not kept"; fi
+
+      - if: hashFiles('scripts/gen-sbom.mjs') != '' && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: sbom-${{ strategy.job-index }}-files
 
   # No commit of a pull request, and no test it adds,
   # names a private finding id or an unpublished advisory id. Runs for every pull request, whatever it touches.

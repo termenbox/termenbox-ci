@@ -83,13 +83,15 @@ jobs:
           while [ "$i" -le "$ROUNDS" ]; do
             for v in a b; do
               line=$(MUXBIN="$PWD/target-$v/release/termenbox-mux" python3 b/scripts/mux-load.py "$PANES" "$NOISY" "$SECONDS_EACH" 2>>bench.err)
-              echo "$v $line" | tee -a results.txt
+              echo "$v $line" >> results.txt
+              # only a result row is printed; anything else the script wrote goes to the sealed log
+              echo "$v $line" | grep -E '^[ab] panes [0-9]' || echo "$v $line" >> bench.err
               pkill -x termenbox-mux
             done
             i=$((i + 1))
           done
           echo "exit=0" >> "$GITHUB_OUTPUT"
-      - name: Stage bench and per-key profile (ref B; output withheld except the tables)
+      - name: Stage bench and per-key profile (ref B; output withheld)
         id: stage
         if: inputs.mode == 'stage'
         run: |
@@ -101,7 +103,8 @@ jobs:
           rc=$?
           (cd b && OUT="$PWD/../profile" sh scripts/mux-stage-bench.sh --profile > ../profile.out 2>> ../bench.err)
           echo "exit=$((rc + $?))" >> "$GITHUB_OUTPUT"
-          { echo '```'; cat stage.out profile.out; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          cat stage.out profile.out >> bench.err
+          echo "the tables are in the sealed log" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Probe the instruction counters (a fixed C workload; counts only)
         id: probe
         if: inputs.mode == 'probe'
@@ -144,7 +147,8 @@ jobs:
           sudo apt-get install -y -qq valgrind >/dev/null 2>&1
           (cd b && sh scripts/icount.sh > ../icount.out 2> ../bench.err)
           echo "exit=$?" >> "$GITHUB_OUTPUT"
-          { echo '```'; cat icount.out; echo '--- tail of bench.err'; tail -20 bench.err; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          cat icount.out >> bench.err
+          echo "the counts are in the sealed log" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Medians
         if: inputs.mode == 'load' && steps.bench.outputs.exit == '0'
         run: |
