@@ -111,15 +111,15 @@ jobs:
           S="$PWD/src/scripts"; D=$SIDE/tm
           export SIDE TERMENBOX_TMUX="$(command -v tmux)"
           : > cpu.out
-          PID=$(sh "$S/scan-side-server.sh" pid s)
-          sh "$S/scan-side-server.sh" work "$D" "$K" "$N"
+          PID=$(sh "$S/scan-side-server.sh" pid s 2>>cpu.err)
+          sh "$S/scan-side-server.sh" work "$D" "$K" "$N" >> setup.log 2>&1
           METER=$(find $SIDE/s -name scan-meter.jsonl | head -1)
           echo "runner: $(nproc) cores, load $(cut -d' ' -f1-3 /proc/loadavg), server pid $PID, meter ${METER:+found}"
           sample() { sleep 11; tail -1 "$METER" > "$1"; }
           phase() { # name period hook_every hooks_per_second_per_workspace
             name=$1; period=$2; every=$3
             sample "m-$name-0.json"
-            python3 "$S/scan-side-transcripts.py" drive s "$N" "$K" "$SECS" "$period" "$every" &
+            python3 "$S/scan-side-transcripts.py" drive s "$N" "$K" "$SECS" "$period" "$every" >> setup.log 2>&1 &
             DRIVE=$!
             if [ "$name" = a ] && [ "$WITH_PERF" = true ]; then
               PERF=$(command -v perf || ls /usr/lib/linux-tools/*/perf 2>/dev/null | head -1)

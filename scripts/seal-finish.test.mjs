@@ -246,11 +246,215 @@ assert seen > 50, "the walk found too few uses"
   assert.equal(r.stdout, "");
 });
 
-test("a step that runs the source's browser scripts keeps the silent shell or redirects its output", () => {
-  const text = readFileSync(new URL("../.github/workflows/ci.yaml", import.meta.url), "utf8");
-  const steps = text.split(/^      - /m).filter((s) => /node e2e\//.test(s) && /^        shell: bash$/m.test(s));
-  const loud = steps.filter((s) => !/quiet\.log/.test(s)).map((s) => s.split("\n")[0]);
-  assert.deepEqual(loud, []);
+// The public log guard. A step is loud unless its shell is the silent one: its own `shell:`, else the job's default, else
+// the workflow's. A composite action has no default. Every loud step, and every action from outside this repo, is named
+// below with what makes its output fit for a public log; a new one fails until a reviewer names it. Keys are
+// `file :: job :: step` (the step's name, else its id, else its first command line).
+const BOTH = (files, job, step) => files.split(" ").map((f) => `${f} :: ${job} :: ${step}`);
+const BENCH = "acp-adapter-overhead acp-spike-bench files-bench fleet-scale-bench latency-bench passthrough-bench tenon-browser-bench";
+const LOUD = {
+  "fixed text, ref names and commit ids; the clone and checkout output is discarded": [
+    ...BOTH(`${BENCH} redact-bench ship-drill-bench transcript-bench`, "bench", "Check out the ref"),
+    ...BOTH("browser-bench mux-bench", "bench", "Check out both refs"),
+    "coverage :: coverage :: Check out the ref",
+    "install-protection :: install :: Check out the ref",
+    "tenon-parity :: parity :: Check out the ref",
+    "tenon-phone-build :: build :: Check out the ref",
+    "ship-drill :: drill :: Check out the source ref",
+    "build :: build :: Check out the source",
+  ],
+  "all output goes to a file that is sealed or dropped": [
+    "acp-adapter-overhead :: bench :: Install the Node adapter and claude, build the server (output withheld)",
+    "acp-spike-bench :: bench :: Install the Node adapter and claude, build the spike (output withheld)",
+    "browser-bench :: bench :: Build both servers and the client of ref B (output withheld)",
+    "build :: build :: Start the sshd test hosts (output withheld)",
+    "build :: build :: Build and test (output withheld)",
+    "files-bench :: bench :: Build the release server and the e2e bundle (output withheld)",
+    "fleet-scale-bench :: bench :: Build the e2e bundle (output withheld)",
+    "install-protection :: install :: Build the server (output withheld)",
+    "latency-bench :: bench :: Build the server and the e2e bundle (output withheld)",
+    "mux-bench :: bench :: Build both daemons (output withheld)",
+    "passthrough-bench :: bench :: Build the server (output withheld)",
+    "redact-bench :: bench :: Build the server tests (output withheld)",
+    "ship-drill-bench :: bench :: Build the drill test (output withheld)",
+    "ship-drill-bench :: bench :: Start an S3 server with throwaway keys (output withheld)",
+    "ship-drill :: drill :: Build the drill test (output withheld)",
+    "tenon-browser-bench :: bench :: Build the pinned tmux (pinned sources, static)",
+    "tenon-browser-bench :: bench :: Build the wasm core, the server and the client(s) (output withheld)",
+    "tenon-parity :: parity :: Build the wasm core, the server and the client(s) (output withheld)",
+    "tenon-phone-build :: build :: Build the wasm core and both clients (output withheld)",
+    "transcript-bench :: bench :: Build the server with symbols (output withheld)",
+  ],
+  "moves the output files into the sealed log": [
+    ...BOTH(`${BENCH} mux-bench redact-bench`, "bench", "Gather the log"),
+    "browser-bench :: bench :: Gather the log",
+    "build :: build :: Gather the log",
+    "coverage :: coverage :: Gather the per-file detail",
+    "install-protection :: install :: Gather the log",
+    "ship-drill-bench :: bench :: Gather the log",
+    "ship-drill :: drill :: Gather the log",
+    "tenon-parity :: parity :: Gather the log",
+    "tenon-phone-build :: build :: Gather the log",
+    "transcript-bench :: bench :: Stop and gather the log",
+  ],
+  "packs or encrypts run files; tar output is discarded or names fixed paths": [
+    "ci :: rust-build :: pack", "ci :: e2e :: pack", "ci :: browsers :: pack", "ci :: browsers-real :: pack",
+    "ci :: security-surface :: pack", "ci :: sbom :: pack", "cold-probe :: probe :: pack", "dialog-videos :: render :: pack",
+    "docs-media :: render :: pack", "latency-bench :: bench :: pack", "tenon-phone-build :: build :: Pack and encrypt",
+  ],
+  "compares exit codes or counts": [
+    ...BOTH(`${BENCH} browser-bench mux-bench redact-bench ship-drill-bench`, "bench", "Result"),
+    "build :: build :: Result", "coverage :: coverage :: Result", "install-protection :: install :: Result",
+    "ship-drill :: drill :: Result", "tenon-parity :: parity :: Result", "tenon-phone-build :: build :: Result",
+    "transcript-bench :: bench :: Result",
+  ],
+  "prints the number rows of a source script, its other output to a sealed file: numbers by that script's contract": [
+    "acp-adapter-overhead :: bench :: Run the bench (numbers only)",
+    "acp-spike-bench :: bench :: Run the bench (numbers only)",
+    "browser-bench :: bench :: Run browser-real, interleaved (output withheld except the numbers)",
+    "ci :: decision-speed :: Read the meter (numbers only)",
+    "files-bench :: bench :: Run the scenarios (output withheld except the readings)",
+    "fleet-scale-bench :: bench :: Run the fleet, interleaved (output withheld except the rows)",
+    "install-protection :: install :: Install and probe (summary only)",
+    "latency-bench :: bench :: Run the probe across the link (output withheld except the tables)",
+    "mux-bench :: bench :: Run the load, interleaved",
+    "mux-bench :: bench :: Stage bench and per-key profile (ref B; output withheld)",
+    "mux-bench :: bench :: Instruction counts of the read paths (ref B; counts only)",
+    "mux-bench :: bench :: Medians",
+    "passthrough-bench :: bench :: Run the bench (numbers only)",
+    "redact-bench :: bench :: Run the bench (rows only)",
+    "ship-drill-bench :: bench :: Run the drill, interleaved (output withheld except the rows)",
+    "ship-drill :: drill :: Run the drill",
+    "tenon-browser-bench :: bench :: Run the probe, interleaved (output withheld except the rows)",
+    "transcript-bench :: bench :: Start the side server over the panes and transcripts",
+    "transcript-bench :: bench :: Measure two phases",
+    "transcript-bench :: bench :: Where the CPU went (perf)",
+  ],
+  "a muscardin script's own output: fit by that script's contract": ["muscardin :: run :: Run the script"],
+  "numbers or case names that are public on purpose": [
+    "coverage :: coverage :: Rust coverage per crate (output withheld)", "coverage :: coverage :: JS coverage per package (output withheld)",
+    "coverage :: coverage :: Exit codes (no names, no output)", "coverage :: coverage :: Summary, one line per crate or package",
+    "coverage :: coverage :: Passing-test list (vitest packages)",
+    "tenon-parity :: parity :: Run the suite (output withheld except the counts and the failing case names)",
+  ],
+  "open for the owner": [
+    "deploy-honeycomb :: plan :: Credentials are set", "deploy-honeycomb :: plan :: Thresholds agree with the board",
+    "deploy-honeycomb :: plan :: Terraform init", "deploy-honeycomb :: plan :: Terraform plan",
+  ],
+  "installs public tools": [
+    "coverage :: coverage :: Install tmux (end-to-end tests drive real sessions)", "tenon-browser-bench :: bench :: Install wasm-pack",
+    "tenon-parity :: parity :: Install wasm-pack", "tenon-phone-build :: build :: Install wasm-pack",
+    "transcript-bench :: bench :: Install tmux and perf", "security-sweep :: tools :: Install the pinned tools",
+    "security-sweep :: sweep :: Install the pinned tools", "zoom-probe :: probe :: Install Playwright",
+    "mux-bench :: bench :: Probe the instruction counters (a fixed C workload; counts only)",
+  ],
+  "public code on public data only": [
+    "zoom-probe :: probe :: Write the probe", "zoom-probe :: probe :: Run the probe", "deploy-worker :: deploy :: Test the event mapping",
+    "control-status-probe :: publish :: Check the shape of the history, then publish it",
+    ...["Every workflow and action file parses", "Every action reference is a full commit", "Every self-reference names one commit of main",
+      "The release gates carry their token", "No retired personal token is read", "No release or deploy workflow uses the apt-cached action",
+      "No job keeps the source token in .git/config", "Comments name nothing internal", "No key after pull request code in a job", "One approval per run",
+      "Registry build caches carry the release channel", "Pages deployments share one concurrency group", "The ready flow runs one shape, silently",
+      "The sweep's checks read this repo", "No untrusted trigger reaches a secret or an unguarded write token", "No fuzzer or audit job publishes its output",
+      "Lint the workflows", "Tests of the checks and of the Worker triggers", "Tests of the release scripts"].map((s) => `repo-checks :: checks :: ${s}`),
+  ],
+  "fixed text, commit ids, versions and public addresses": [
+    "ci-daily :: dispatch :: Dispatch ci.yaml on the head of develop", "ci-image :: gate :: g", "ci-image :: ci :: Say when the digest moved",
+    "ci-shuffle :: seeds :: pick", "ci :: changes :: Matrices", "ci :: ci :: docs",
+    ...BOTH("deploy-pages publish-wiki release-beta release-freeze release-resign release-stable", "approve", 'echo "approved"'),
+    "deploy-pages :: deploy :: Find the commit of the release tag", "deploy-pages :: deploy :: Give the deploy ref check the master and the tag the checkout fetched",
+    "deploy-pages :: verify-origin :: Read the origin", "release-build :: verify-origin :: Read the origin",
+    "release-build :: deploy :: Give the deploy ref check the master the checkout fetched", "publish-wiki :: wiki :: Find the release commit",
+    "release-stable :: full-ci :: A green full run of this commit, or one started now", "release-beta :: apk :: Start the APK build",
+    "release-stable :: apk :: Start the APK build", "deploy-site :: gate :: g", "leak-test :: leak :: Resolve develop",
+    "deploy-worker :: deploy :: Account id is set", "deploy-worker :: deploy :: Deploy", "deploy-worker :: deploy :: Set the Worker secrets",
+    "deploy-worker :: deploy :: Health", "log-collect :: collect :: Keep the sealed logs", "secret-check :: check :: Check this environment's secrets",
+    "token-check :: check :: Check every token", "security-sweep :: state :: read", "security-sweep :: tools :: Run the tools",
+    "security-sweep :: sweep :: Run the sweep", "security-sweep :: report :: Post the counts and the failing names",
+    "muscardin :: run :: Check the inputs", "muscardin :: run :: Open /dev/kvm to the runner user", "muscardin :: sign :: Check the manifest",
+    "muscardin :: sign :: Sign the manifest", "install-protection :: install :: Check the mode", "ship-drill :: drill :: Check the inputs",
+    "ship-drill :: drill :: Write the drill settings and the key (the only step that sees the secrets)",
+  ],
+  "this repo's actions: fixed text, commit ids, counts and a transport error with the token removed": [
+    "app-token :: composite :: mint", "apt-cached :: composite :: Name the apt cache", "apt-cached :: composite :: Install the apt packages",
+    "checkout-private :: composite :: set +x", "finish :: composite :: fail", "finish :: composite :: results", "finish :: composite :: post",
+    "finish :: composite :: sealed-post", "finish :: composite :: seal", "post-status :: composite :: [ -n \"$APP_ID\" ] && [ -n \"$APP_KEY\" ] &&",
+    "release-tools :: composite :: dest=\"$RUNNER_TEMP/release-tools\"", "rerun-failed :: composite :: rerun", "seal :: composite :: fail",
+    "seal :: composite :: seal", "setup-quiet :: composite :: SUDO=\"\"; [ \"$(id -u)\" = 0 ] || SUDO=sudo",
+  ],
+};
+const USES = {
+  "reads no private input or prints only versions, keys and counts": [
+    "actions/cache/restore", "actions/cache/save", "actions/checkout", "actions/download-artifact", "actions/setup-java", "actions/setup-node",
+    "actions/upload-artifact", "docker/login-action", "docker/setup-buildx-action", "dtolnay/rust-toolchain", "hashicorp/setup-terraform",
+    "pnpm/action-setup",
+  ],
+  "a source action, silent by its own scripts": [
+    "./.github/actions/build-client", "./.github/actions/deploy-pages", "./.github/actions/pnpm-restore", "./.github/actions/tenon-wasm",
+  ],
+  "quiet by the inputs another test pins": ["docker/build-push-action"],
+  "open until confirmed on a real run": ["Swatinem/rust-cache"],
+};
+
+// { loud: keys of the loud steps, uses: actions from outside this repo } of { file stem or action name: parsed YAML }
+function publicOutput(docs) {
+  const loud = [], uses = new Set();
+  for (const [file, d] of Object.entries(docs)) {
+    const jobs = d.jobs || { composite: { steps: d.runs?.steps || [] } };
+    for (const [job, j] of Object.entries(jobs)) {
+      for (const s of j.steps || []) {
+        if (s.uses && !s.uses.startsWith("termenbox/termenbox-ci/")) uses.add(s.uses.split("@")[0]);
+        if (s.run === undefined) continue;
+        const shell = s.shell || j.defaults?.run?.shell || d.defaults?.run?.shell || "";
+        if (shell === "quiet {0}") continue;
+        const first = s.run.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) || "";
+        loud.push(`${file} :: ${job} :: ${s.name || s.id || first.slice(0, 40).trim()}`);
+      }
+    }
+  }
+  return { loud, uses: [...uses] };
+}
+const allDocs = () => {
+  const r = spawnSync("python3", ["-I", "-c", `
+import glob, json, os, sys, yaml
+out = {}
+for f in glob.glob(sys.argv[1] + "/workflows/*.y*ml"):
+    out[os.path.basename(f).rsplit(".", 1)[0]] = yaml.safe_load(open(f))
+for f in glob.glob(sys.argv[1] + "/actions/*/action.y*ml"):
+    out[os.path.basename(os.path.dirname(f))] = yaml.safe_load(open(f))
+for d in out.values():
+    d.pop(True, None)  # the key \`on\` reads as a boolean
+print(json.dumps(out, default=str))`, join(root, ".github")], { encoding: "utf8", maxBuffer: 1 << 26 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const unlisted = (found, list) => found.filter((k) => !Object.values(list).flat().includes(k));
+const stale = (found, list) => Object.values(list).flat().filter((k) => !found.includes(k));
+
+test("every loud step of a workflow or action is named with a reason", () => {
+  const { loud } = publicOutput(allDocs());
+  assert.deepEqual(unlisted(loud, LOUD), [], "a loud step: give it `shell: quiet {0}`, or name it in LOUD");
+  assert.deepEqual(stale(loud, LOUD), [], "an entry of LOUD names no loud step");
+  assert.deepEqual(loud.filter((k, i) => loud.indexOf(k) !== i), [], "two loud steps share a key: give one its own name");
+});
+
+test("every action from outside this repo is named with a reason", () => {
+  const { uses } = publicOutput(allDocs());
+  assert.deepEqual(unlisted(uses, USES), []);
+  assert.deepEqual(stale(uses, USES), []);
+});
+
+test("the guard sees a new loud step however it is written", () => {
+  const quiet = { defaults: { run: { shell: "quiet {0}" } } };
+  const found = publicOutput({
+    a: { ...quiet, jobs: { j: { steps: [{ shell: "bash", run: "node e2e/x.mjs >> quiet.log; cat quiet.log" }, { name: "silent", run: "make" }] } } },
+    b: { jobs: { j: { steps: [{ name: "no default", run: "make" }, { uses: "some/action@abc" }] } } },
+    c: { jobs: { j: { ...quiet, steps: [{ name: "job default", run: "make" }] } } },
+    d: { runs: { steps: [{ name: "composite", shell: "sh", run: "make" }] } },
+  });
+  assert.deepEqual(found.loud, ["a :: j :: node e2e/x.mjs >> quiet.log; cat quiet.l", "b :: j :: no default", "d :: composite :: composite"]);
+  assert.deepEqual(unlisted(found.loud, LOUD), found.loud);
+  assert.deepEqual(unlisted(found.uses, USES), ["some/action"]);
 });
 
 const workflow = (name) => {
