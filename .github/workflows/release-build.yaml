@@ -366,6 +366,7 @@ jobs:
           # this binary was built with the release version, so it follows the channel being released
           TERMENBOX_RELEASE_KEYS="$(cat "$TERMENBOX_RELEASE_KEYS_FILE")" dist/termenbox-server-x86_64-linux \
             --verify-release dist/manifest.json --release-sig dist/manifest.json.sig --release-arch aarch64 | tee "$RUNNER_TEMP/verify.txt"
+          test "${PIPESTATUS[0]}" -eq 0
           grep -qx "kid=$KID" "$RUNNER_TEMP/verify.txt"
           grep -qx "version=$VERSION" "$RUNNER_TEMP/verify.txt"
           # and refuses a changed manifest
