@@ -27,10 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
       - id: rt-src
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -80,7 +80,7 @@ jobs:
           case "$out" in *memory*) ;; *) echo "the memory ceiling did not hold"; exit 1 ;; esac
           case "$out" in *tasks*) ;; *) echo "the task ceiling did not hold"; exit 1 ;; esac
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: limits-probe-ceilings
           status: ${{ job.status }}
@@ -89,10 +89,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
       - id: rt-src
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -135,7 +135,7 @@ jobs:
           sudo rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
           sudo systemctl daemon-reload
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: limits-probe-cpu
           status: ${{ job.status }}

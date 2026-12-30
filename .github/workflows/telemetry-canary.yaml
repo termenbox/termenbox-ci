@@ -26,8 +26,8 @@ jobs:
       BOARD_READ_TOKEN: ${{ secrets.BOARD_READ_TOKEN }}
       TERMENBOX_INTERNAL_KEY: ${{ secrets.INTERNAL_KEY }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           sha: ''
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -46,7 +46,7 @@ jobs:
           node scripts/telemetry-board.mjs
       - name: Token to open notices
         id: notices
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -63,7 +63,7 @@ jobs:
           [ -f scripts/telemetry-alert.mjs ] || { echo "UNKNOWN: scripts/telemetry-alert.mjs is not on this commit"; exit 0; }
           node scripts/telemetry-alert.mjs
       - if: failure() || (always() && github.event_name == 'workflow_dispatch')
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: telemetry-canary
           status: ${{ job.status }}

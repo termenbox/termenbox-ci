@@ -39,7 +39,7 @@ jobs:
           case "$MODE" in ''|*[!a-z0-9-]*) echo "the mode is one word of a-z, 0-9 and -"; exit 1 ;; esac
       - id: rt-src
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -100,7 +100,7 @@ jobs:
           rm -f build.log drive.log
           sudo rm -rf out
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: install-protection
           status: ${{ job.status }}
