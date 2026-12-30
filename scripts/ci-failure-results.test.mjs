@@ -53,3 +53,22 @@ test("a long list is cut to fit one comment and says so", () => {
   assert.ok(out.length <= 65536);
   assert.match(out, /list cut/);
 });
+
+test("many unterminated OSC openers are read in linear time, and the same sequences are still stripped", () => {
+  const r = spawnSync("python3", ["-I", "-c", `
+import sys
+sys.path.insert(0, sys.argv[1])
+from ci_failure import ANSI
+strip = lambda t: ANSI.sub("", t)
+e, bel = chr(27), chr(7)
+assert strip("a" + e + "[1;31mred" + e + "[0m") == "ared"
+assert strip("a" + e + "]0;title" + bel + "b") == "ab"
+assert strip("a" + e + "]8;;http://x" + e + chr(92) + "link" + bel + "b") == "ab"
+assert strip("a" + e + "]open " + e + "[31mred") == "a" + e + "]open red"
+many = (e + "]") * 500000
+assert strip(many) == many
+assert strip(many + bel) == (e + "]") * 499999
+print("ok")
+`, new URL(".", import.meta.url).pathname], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.stdout, "ok\n", r.stderr || "timed out");
+});

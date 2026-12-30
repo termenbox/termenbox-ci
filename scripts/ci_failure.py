@@ -28,7 +28,8 @@ TAIL_LINES = 150
 MIN_SECRET = 8  # a shorter env value (`true`, `1`, `C.UTF-8`) is not a secret and would shred the log
 MAX_NAMES = 20
 
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+# The body of an `ESC ]` sequence stops at the next `ESC ]`: else many of them with no BEL are each scanned to the end.
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x1b(?!\])[^\x07\x1b]*)*\x07")
 STEP_MARK = re.compile(r"^::termenbox-step-failed:: id=(\S*) exit=(\d+) cmd=(.*)$", re.M)
 
 # Failing test names. browser script: `=== name: FAILED in N s ===`; cargo: `test a::b ... FAILED`; node:test TAP: `not ok 3 - name`; pnpm/vitest: `FAIL  path > name`.
