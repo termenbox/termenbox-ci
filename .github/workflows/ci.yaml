@@ -1,9 +1,58 @@
 name: CI
-run-name: "CI · ${{ github.event.client_payload.pr && format('PR #{0}', github.event.client_payload.pr) || github.event.client_payload.tag || github.event.client_payload.event || 'manual' }}${{ (github.event.client_payload.sha || inputs.sha) && format(' · {0}', (github.event.client_payload.sha || inputs.sha)) || '' }}"
+run-name: "CI · ${{ (inputs.pr || github.event.client_payload.pr) && format('PR #{0}', (inputs.pr || github.event.client_payload.pr)) || (inputs.tag || github.event.client_payload.tag) || (inputs.event || github.event.client_payload.event) || 'manual' }}${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) && format(' · {0}', ((inputs.sha || github.event.client_payload.sha) || inputs.sha)) || '' }}"
 
 on:
   repository_dispatch:
     types: [source-pushed, source-ready]
+  # The source repo calls this file for its pull requests when the variable CI_PR_MODE is `private`: the jobs then run
+  # there, on its own runners, with its own token.
+  workflow_call:
+    inputs:
+      private:
+        type: boolean
+        required: false
+        default: false
+      sha:
+        type: string
+        required: false
+        default: ''
+      event:
+        type: string
+        required: false
+        default: ''
+      tag:
+        type: string
+        required: false
+        default: ''
+      pr:
+        type: string
+        required: false
+        default: ''
+      base:
+        type: string
+        required: false
+        default: ''
+      before:
+        type: string
+        required: false
+        default: ''
+      runner:
+        type: string
+        required: false
+        default: ''
+      repeat-script:
+        type: string
+        required: false
+        default: ''
+      repeat-count:
+        type: string
+        required: false
+        default: ''
+    outputs:
+      docs-state:
+        value: ${{ jobs.ci.outputs.docs-state }}
+      docs-description:
+        value: ${{ jobs.ci.outputs.docs-description }}
   workflow_dispatch:
     inputs:
       sha:
@@ -32,6 +81,8 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # a private run shows its logs: scripts/quiet.sh hides them only for the public repo
+  QUIET_OFF: ${{ inputs.private && '1' || '' }}
 
 # A new push to a PR cancels the stale run. Every push to master/develop gets a group of its own (the commit), so no
 # run is cancelled or replaced while pending: each merge gets a full result, a chance to refresh the caches, and can
@@ -40,8 +91,8 @@ env:
 # This file is canonical for the build setup: release-build.yaml follows it (same cargo env, same cache keys, the
 # bundled tmux restored from what the tmux job saved) and never writes the caches itself.
 concurrency:
-  group: ci-${{ github.event.client_payload.event || 'manual' }}-${{ github.event.client_payload.event == 'pull_request' && format('pr-{0}', github.event.client_payload.pr) || (github.event.client_payload.sha || inputs.sha) }}${{ inputs.repeat-script != '' && format('-repeat-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event.client_payload.event == 'pull_request' }}
+  group: ci-${{ (inputs.event || github.event.client_payload.event) || 'manual' }}-${{ (inputs.event || github.event.client_payload.event) == 'pull_request' && format('pr-{0}', (inputs.pr || github.event.client_payload.pr)) || ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}${{ inputs.repeat-script != '' && format('-repeat-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ (inputs.event || github.event.client_payload.event) == 'pull_request' }}
 
 # Caches (Swatinem/rust-cache) are written only by pushes to master/develop (save-if). A PR restores from its base
 # branch and never writes, so PR branches cannot evict the 10 GB budget that master/develop caches live in.
@@ -65,11 +116,14 @@ jobs:
   # accepts exactly those skips and nothing else.
   changes:
     name: Changes
-    runs-on: ubuntu-latest
+    # Public pull request runs stop while CI_PR_MODE is `private`. Branch pushes always run here: the release gates read them.
+    if: ${{ (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+      statuses: read
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
       code: ${{ steps.scope.outputs.code }}
@@ -91,18 +145,20 @@ jobs:
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          sha: ${{ github.event.client_payload.sha }}
+          sha: ${{ (inputs.sha || github.event.client_payload.sha) }}
           context: ci
           state: pending
           description: running
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
       - name: Token to read the pull request's files
         id: files-token
+        if: ${{ !inputs.private }}
         uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -110,10 +166,10 @@ jobs:
           permissions: '{"pull_requests":"read","contents":"read","statuses":"read"}'
       # The file list is fetched here by an inline `gh` call; the Scope step below runs a script of the source and holds no token.
       - name: List the pull request's paths  # no-key-check: inline gh call with the read-only files token; no source file runs in it
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         env:
-          GH_TOKEN: ${{ steps.files-token.outputs.token }}
-          PR: ${{ github.event.client_payload.pr }}
+          GH_TOKEN: ${{ steps.files-token.outputs.token || github.token }}
+          PR: ${{ (inputs.pr || github.event.client_payload.pr) }}
         run: |
           gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > paths.txt || : > paths.txt
       # update-smoke: a push that only merges the base into a head whose `ci` was green, where what the base
@@ -121,12 +177,12 @@ jobs:
       # a failed lookup, a list cut at 300 files, a merge that changed a file the base did not.
       - name: Read the shape of the update  # no-key-check: inline gh and jq text with the read-only files token; no source file runs in it
         id: shape
-        if: github.event.client_payload.event == 'pull_request' && github.event.client_payload.before != ''
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request' && (inputs.before || github.event.client_payload.before) != ''
         env:
-          GH_TOKEN: ${{ steps.files-token.outputs.token }}
-          SHA: ${{ github.event.client_payload.sha }}
-          BEFORE: ${{ github.event.client_payload.before }}
-          BASE: ${{ github.event.client_payload.base }}
+          GH_TOKEN: ${{ steps.files-token.outputs.token || github.token }}
+          SHA: ${{ (inputs.sha || github.event.client_payload.sha) }}
+          BEFORE: ${{ (inputs.before || github.event.client_payload.before) }}
+          BASE: ${{ (inputs.base || github.event.client_payload.base) }}
         run: |
           R=repos/termenbox/termenbox-source
           no() { echo "full run: $1"; echo "update_smoke=false" >> "$GITHUB_OUTPUT"; exit 0; }
@@ -160,8 +216,8 @@ jobs:
       - name: Scope
         id: scope
         env:
-          EVENT: ${{ github.event.client_payload.event }}
-          PR: ${{ github.event.client_payload.pr }}
+          EVENT: ${{ (inputs.event || github.event.client_payload.event) }}
+          PR: ${{ (inputs.pr || github.event.client_payload.pr) }}
           UPDATE_SMOKE: ${{ steps.shape.outputs.update_smoke }}
         run: |
           if [ "$EVENT" = push ]; then
@@ -231,6 +287,8 @@ jobs:
             { "arch": "aarch64", "runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-musl" }
           ]
           JSON
+          # a private run leaves aarch64 to the public run of the merge: a hosted ARM runner is billed there
+          if [ "$QUIET_OFF" = 1 ]; then echo '[{"arch":"aarch64"}]' > skip_static.json; fi
           pick() { jq -c --slurpfile skip "$2" '. as $all | $all | map(select(. as $e | ($skip[0] | any(. as $s | $s | to_entries | all(.value == $e[.key]))) | not))' "$1"; }
           echo "browsers=$(pick browsers.json skip.json)" | tee -a "$GITHUB_OUTPUT"
           echo "real=$(pick real.json skip.json)" | tee -a "$GITHUB_OUTPUT"
@@ -257,7 +315,7 @@ jobs:
     needs: changes
     # Also on a server-only change: the client's unit tests read fixtures the server writes (secure vectors, the status frame).
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -267,12 +325,13 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
           # the history and the base, for the step that runs this pull request's tests against the source of before it
-          depth: ${{ github.event.client_payload.event == 'pull_request' && '0' || '1' }}
-          base: ${{ github.event.client_payload.event == 'pull_request' && github.event.client_payload.base || '' }}
+          depth: ${{ (inputs.event || github.event.client_payload.event) == 'pull_request' && '0' || '1' }}
+          base: ${{ (inputs.event || github.event.client_payload.event) == 'pull_request' && (inputs.base || github.event.client_payload.base) || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -281,9 +340,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # The client imports the generated Tenon module (packages/tenon/pkg) on the Tenon branches; this job holds no deploy credential,
@@ -373,12 +432,12 @@ jobs:
       # A note for the owner in this job's sealed log, never a check: it holds no key, its failure is ignored and it is cut off
       # in time. Keep it the last step before the seal: it puts the source files of the checkout back as before the change.
       - name: Run the pull request's new and edited tests against the base source
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         continue-on-error: true
         timeout-minutes: 4
         env:
-          BASE: ${{ github.event.client_payload.base }}
-          HEAD: ${{ github.event.client_payload.sha }}
+          BASE: ${{ (inputs.base || github.event.client_payload.base) }}
+          HEAD: ${{ (inputs.sha || github.event.client_payload.sha) }}
         run: node .ci-gate/review/newtests.mjs
 
       - if: always()
@@ -394,8 +453,8 @@ jobs:
   # keeps the shared native code from rotting in the meantime.
   native:
     name: Native wrappers (assets, bridge, electron)
-    if: inputs.repeat-script == ''
-    runs-on: ubuntu-latest
+    if: ${{ inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -404,9 +463,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -415,9 +475,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       - run: pnpm install --frozen-lockfile
@@ -457,7 +517,7 @@ jobs:
     name: Android wrapper (compile, unit tests)
     needs: changes
     if: inputs.repeat-script == '' && needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 20
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -466,9 +526,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -477,9 +538,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       - run: pnpm install --frozen-lockfile
@@ -518,7 +579,7 @@ jobs:
     name: Rust (fmt, clippy)
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -527,9 +588,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -540,7 +602,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-lint
-          save-if: ${{ github.event.client_payload.event == 'push' }}
+          save-if: ${{ (inputs.event || github.event.client_payload.event) == 'push' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -561,7 +623,7 @@ jobs:
     name: Rust (release build)
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.client != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -570,9 +632,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       # The server binary depends on the Rust sources, the lockfile and the relay files and the tmux build script it embeds, not on the client: a pull request
       # that leaves them as they are on develop takes the binary a push to develop built, and starts the browser jobs a minute
@@ -596,7 +659,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-ci
-          save-if: ${{ github.event.client_payload.event == 'push' }}
+          save-if: ${{ (inputs.event || github.event.client_payload.event) == 'push' }}
 
       # The ci profile (Cargo.toml) skips fat LTO and single-threaded codegen: the browser jobs need a working server
       # fast, and the shipped bytes are the static builds below.
@@ -616,7 +679,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Save the server binary of these sources
-        if: github.event.client_payload.event == 'push' && steps.bin.outputs.cache-hit != 'true'
+        if: (inputs.event || github.event.client_payload.event) == 'push' && steps.bin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -644,7 +707,7 @@ jobs:
     name: Rust (tests)
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 40
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -653,9 +716,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -665,7 +729,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-test
-          save-if: ${{ github.event.client_payload.event == 'push' }}
+          save-if: ${{ (inputs.event || github.event.client_payload.event) == 'push' }}
 
       - name: Check the quarantine list
         if: hashFiles('scripts/quarantine.mjs') != ''
@@ -724,7 +788,7 @@ jobs:
     name: Rust (quarantined tests)
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 40
     continue-on-error: true
     steps:
@@ -732,9 +796,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       # The same lint as the blocking job: a malformed entry or a kind this job cannot run fails here, not silently.
       - name: Check the quarantine list
@@ -800,7 +865,7 @@ jobs:
     name: Client pages for the browser jobs
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.smoke != 'true' || needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -809,9 +874,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -820,9 +886,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # The client imports the generated Tenon module (packages/tenon/pkg) on the Tenon branches; this job holds no deploy credential,
@@ -856,7 +922,7 @@ jobs:
     name: Device browser host (build and tests)
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 20
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -865,9 +931,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       # The crate lives on the branch that adds it; develop has none until that lands, and the job must not fail there.
       - id: present
@@ -884,7 +951,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/native/browser-host
-          save-if: ${{ github.event.client_payload.event == 'push' }}
+          save-if: ${{ (inputs.event || github.event.client_payload.event) == 'push' }}
 
       - name: Test and lint the host
         if: steps.present.outputs.here == 'true'
@@ -922,7 +989,7 @@ jobs:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, rust-build, pages, browser-host]
     if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -935,9 +1002,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -946,9 +1014,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
@@ -1010,7 +1078,7 @@ jobs:
     name: Decision view speed meter (report only)
     needs: [changes, rust-build, pages]
     if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 45
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -1019,9 +1087,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1030,9 +1099,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
@@ -1088,7 +1157,7 @@ jobs:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.scripted == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1102,9 +1171,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1113,9 +1183,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # The client imports the generated Tenon module (packages/tenon/pkg) on the Tenon branches; this job holds no deploy credential,
@@ -1190,7 +1260,7 @@ jobs:
     name: Browser matrix, real server (${{ matrix.name }})
     needs: [changes, rust-build, static, pages]
     if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1205,9 +1275,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1216,9 +1287,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
@@ -1296,7 +1367,7 @@ jobs:
     name: Repeat one script
     needs: [changes, rust-build, pages]
     if: github.event_name == 'workflow_dispatch' && inputs.repeat-script != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -1305,9 +1376,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1379,7 +1451,7 @@ jobs:
     name: Static binary (${{ matrix.arch }})
     needs: changes
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true')
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'x86_64' && inputs.runner || matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -1392,9 +1464,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -1442,7 +1515,7 @@ jobs:
 
       - name: Save the apt packages
         # Like this job's Rust cache: a pull request only restores, and the job does not run on a push at all.
-        if: (github.event.client_payload.event == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && steps.apt-install.outputs.saved == 'true'
+        if: ((inputs.event || github.event.client_payload.event) == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && steps.apt-install.outputs.saved == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/apt-debs
@@ -1452,7 +1525,7 @@ jobs:
         with:
           shared-key: static-${{ matrix.arch }}
           key: ${{ matrix.target }}-ci
-          save-if: ${{ github.event.client_payload.event == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+          save-if: ${{ (inputs.event || github.event.client_payload.event) == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
       - name: Build
         env:
@@ -1499,7 +1572,7 @@ jobs:
     name: Browser end-to-end with the static binary
     needs: [changes, static, pages]
     if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 20
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -1508,9 +1581,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1519,9 +1593,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
-          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+          cache: ${{ (inputs.event || github.event.client_payload.event) == 'push' && 'pnpm' || '' }}
 
-      - if: github.event.client_payload.event != 'push'
+      - if: (inputs.event || github.event.client_payload.event) != 'push'
         uses: ./.github/actions/pnpm-restore
 
       # Only the client package: the scripts import playwright-core; the pages come from the `pages` job.
@@ -1562,7 +1636,7 @@ jobs:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
     needs: [changes, static]
     if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1577,9 +1651,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1629,11 +1704,12 @@ jobs:
   # Runs on `pull_request` with the default token only; a fork's token is read-only, so its comment step is allowed to fail.
   security-surface:
     name: Security surface
-    if: inputs.repeat-script == ''
-    runs-on: ubuntu-latest
+    if: ${{ inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
@@ -1641,14 +1717,15 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       # The token that reads the pull request's files is minted before any source code runs; it can read and nothing else.
       - name: Token to read the pull request's files
         id: files-token
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request' && !inputs.private
         continue-on-error: true
         uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
@@ -1658,11 +1735,11 @@ jobs:
 
       # The list of changed paths is fetched here, before any source code runs: the token is used by this inline `gh` call only.
       - name: List the pull request's paths  # no-key-check: inline gh call with the read-only files token; no source file runs in it
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ steps.files-token.outputs.token }}
-          PR: ${{ github.event.client_payload.pr }}
+          GH_TOKEN: ${{ steps.files-token.outputs.token || github.token }}
+          PR: ${{ (inputs.pr || github.event.client_payload.pr) }}
         run: gh api --paginate "repos/termenbox/termenbox-source/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/paths.txt"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -1678,13 +1755,13 @@ jobs:
 
       # The comment text is written here and posted by the `security-surface-comment` job, which runs no source code.
       - name: Write the comment when an edge path changed
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/surface"
           node scripts/check-security-surface.mjs --changed "$RUNNER_TEMP/paths.txt" --comment "$RUNNER_TEMP/surface/comment.md"
 
-      - if: github.event.client_payload.event == 'pull_request'
+      - if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: security-surface-comment
@@ -1703,8 +1780,8 @@ jobs:
   security-surface-comment:
     name: Security surface comment
     needs: security-surface
-    if: ${{ always() && github.event.client_payload.event == 'pull_request' && needs.security-surface.result != 'skipped' }}
-    runs-on: ubuntu-latest
+    if: ${{ always() && (inputs.event || github.event.client_payload.event) == 'pull_request' && needs.security-surface.result != 'skipped' && !inputs.private }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1727,7 +1804,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ steps.comment-token.outputs.token }}
-          PR: ${{ github.event.client_payload.pr }}
+          PR: ${{ (inputs.pr || github.event.client_payload.pr) }}
         run: |
           c="$RUNNER_TEMP/surface/comment.md"
           [ -s "$c" ] || exit 0
@@ -1759,7 +1836,7 @@ jobs:
     name: Free binary holds no EE code
     needs: [changes, rust-build]
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -1768,9 +1845,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -1832,8 +1910,8 @@ jobs:
   # Runs for every pull request, whatever it touches, because a new advisory appears without any change here.
   supply-chain:
     name: Supply chain
-    if: inputs.repeat-script == ''
-    runs-on: ubuntu-latest
+    if: ${{ inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1844,9 +1922,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
@@ -1882,8 +1961,8 @@ jobs:
   # (sweep/check-security-jobs.mjs).
   sbom:
     name: SBOM
-    if: inputs.repeat-script == ''
-    runs-on: ubuntu-latest
+    if: ${{ inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1894,9 +1973,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -1938,8 +2018,8 @@ jobs:
   # names a private finding id or an unpublished advisory id. Runs for every pull request, whatever it touches.
   commit-ids:
     name: Commit ids
-    if: inputs.repeat-script == ''
-    runs-on: ubuntu-latest
+    if: ${{ inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
@@ -1948,16 +2028,17 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
           depth: 0
-          base: ${{ github.event.client_payload.base }}
+          base: ${{ (inputs.base || github.event.client_payload.base) }}
       - name: Check the commits of the pull request
-        if: github.event.client_payload.event == 'pull_request'
+        if: (inputs.event || github.event.client_payload.event) == 'pull_request'
         env:
-          BASE: ${{ github.event.client_payload.base }}
-          HEAD: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          BASE: ${{ (inputs.base || github.event.client_payload.base) }}
+          HEAD: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
         run: node scripts/check-commit-ids.mjs "$BASE" "$HEAD"
       # The plan files: every roadmap step has its header and a done criterion, and every plan its header block with a
       # roadmap row or a reason for none. Reads docs/plans only, no network.
@@ -1980,8 +2061,8 @@ jobs:
     # no-key-check: runs on a push event only (its if:), after the code is merged, with the job's own read-only GITHUB_TOKEN scoped to actions: write
     name: Prune old caches
     needs: [rust-lint, rust-build, rust-test, static, client, e2e]
-    if: github.event.client_payload.event == 'push' && always()
-    runs-on: ubuntu-latest
+    if: (inputs.event || github.event.client_payload.event) == 'push' && always()
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -1996,9 +2077,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - name: Keep the newest entry of every cache group
         run: |
@@ -2026,8 +2108,8 @@ jobs:
     # no-key-check: runs on a push event only (its if:), after the code is merged; the issues token is read-only
     name: Re-render stale media
     needs: [changes, client]
-    if: github.event.client_payload.event == 'push' && needs.changes.outputs.media == 'true' && needs.client.result == 'success'
-    runs-on: ubuntu-latest
+    if: (inputs.event || github.event.client_payload.event) == 'push' && needs.changes.outputs.media == 'true' && needs.client.result == 'success' && !inputs.private
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -2039,9 +2121,10 @@ jobs:
 
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          sha: ${{ ((inputs.sha || github.event.client_payload.sha) || inputs.sha) }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
+          token: ${{ inputs.private && github.token || '' }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -2086,12 +2169,14 @@ jobs:
 
   ci:
     name: CI result
-    if: ${{ always() && inputs.repeat-script == '' }}
+    if: ${{ always() && inputs.repeat-script == '' && (inputs.private || (inputs.event || github.event.client_payload.event) != 'pull_request' || vars.CI_PR_MODE != 'private') }}
     needs: [changes, security-surface, supply-chain, sbom, commit-ids, client, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
+      docs-state: ${{ steps.docs.outputs.state }}
+      docs-description: ${{ steps.docs.outputs.desc }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
 
@@ -2124,7 +2209,7 @@ jobs:
               sys.exit(1)
           '
 
-      - if: always()
+      - if: always() && !inputs.private
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
@@ -2140,12 +2225,12 @@ jobs:
             ${{ secrets.LOG_OPEN_KEY }}
           needs: ${{ toJSON(needs) }}
 
-      - if: always()
+      - if: always() && !inputs.private
         uses: termenbox/termenbox-ci/.github/actions/post-status@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          sha: ${{ github.event.client_payload.sha }}
+          sha: ${{ (inputs.sha || github.event.client_payload.sha) }}
           context: ci
           state: ${{ job.status == 'success' && 'success' || 'failure' }}
           description: "${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}"
@@ -2164,12 +2249,12 @@ jobs:
           else state=failure; desc="docs checks failed or were not reached"; fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "desc=$desc" >> "$GITHUB_OUTPUT"
-      - if: always()
+      - if: always() && !inputs.private
         uses: termenbox/termenbox-ci/.github/actions/post-status@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
-          sha: ${{ github.event.client_payload.sha }}
+          sha: ${{ (inputs.sha || github.event.client_payload.sha) }}
           context: docs
           state: ${{ steps.docs.outputs.state }}
           description: ${{ steps.docs.outputs.desc }}
