@@ -177,6 +177,9 @@ test('the digest job computes the lines with no review repo key, and no step gai
   // the digest job runs source scripts: the key that opens the sealed logs stays out of it
   assert.doesNotMatch(job, /LOG_OPEN_KEY/);
   assert.doesNotMatch(job, /environment:|^ {4}env:/m);
+  // harness/ is this repo only when its checkout ran; otherwise the key is handed to no script of that path
+  assert.match(job, /\n {8}id: harness\n {8}if: needs\.review-lines\.result == 'success'\n/);
+  assert.match(job, /name: Open the reads of the review repo\n {8}if: steps\.harness\.outcome == 'success'\n/);
   assert.match(job, /name: Remove the reads of the review repo\n {8}if: always\(\)\n {8}run: rm -rf "\$RUNNER_TEMP\/reads\.json" "\$RUNNER_TEMP\/sealed"\n/);
   assert.match(job, /reads\.json "\$RUNNER_TEMP\/reads\.json" digest \|\| rm -f "\$RUNNER_TEMP\/reads\.json"\n {10}rm -rf "\$RUNNER_TEMP\/sealed"\n/);
 });

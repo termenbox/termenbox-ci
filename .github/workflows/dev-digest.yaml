@@ -120,6 +120,7 @@ jobs:
 
       # sealed by the job above to a pair of its own; absent on a daily run or when that job failed, and the weekly report then says not read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: harness
         if: needs.review-lines.result == 'success'
         continue-on-error: true
         with:
@@ -134,6 +135,7 @@ jobs:
           path: ${{ runner.temp }}/sealed
 
       - name: Open the reads of the review repo
+        if: steps.harness.outcome == 'success'
         continue-on-error: true
         env:
           DIGEST_OPEN_KEY: ${{ secrets.DIGEST_OPEN_KEY }}
