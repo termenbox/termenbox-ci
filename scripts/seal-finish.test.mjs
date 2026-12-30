@@ -338,10 +338,7 @@ const LOUD = {
     "coverage :: coverage :: Passing-test list (vitest packages)",
     "tenon-parity :: parity :: Run the suite (output withheld except the counts and the failing case names)",
   ],
-  "read by the approver": [
-    "deploy-honeycomb :: plan :: Credentials are set", "deploy-honeycomb :: plan :: Thresholds agree with the board",
-    "deploy-honeycomb :: plan :: Terraform init", "deploy-honeycomb :: plan :: Terraform plan",
-  ],
+  "read by the approver: the plan's result and the source issue that holds it": ["deploy-honeycomb :: plan :: Post the plan"],
   "installs public tools": [
     "coverage :: coverage :: Install tmux (end-to-end tests drive real sessions)", "tenon-browser-bench :: bench :: Install wasm-pack",
     "tenon-parity :: parity :: Install wasm-pack", "tenon-phone-build :: build :: Install wasm-pack",
@@ -544,7 +541,7 @@ const secretNames = (x) => [...JSON.stringify(x ?? {}).matchAll(/secrets\.([A-Z0
 // nothing that code did not already have.
 test("the closing step of these jobs gets no secret beyond the job's own environment", () => {
   for (const [file, job] of [["control-status-probe.yaml", "probe"], ["telemetry-canary.yaml", "canary"], ["deploy-control.yaml", "deploy"],
-    ["deploy-control-staging.yaml", "deploy"], ["deploy-telemetry-receiver.yaml", "terraform"], ["deploy-honeycomb.yaml", "apply"]]) {
+    ["deploy-control-staging.yaml", "deploy"], ["deploy-telemetry-receiver.yaml", "terraform"], ["deploy-honeycomb.yaml", "plan"], ["deploy-honeycomb.yaml", "apply"]]) {
     const j = workflow(file).jobs[job];
     const last = j.steps.filter((s) => /\/actions\/(seal|finish)@/.test(s.uses || ""));
     assert.equal(last.length, 1, file);
@@ -608,6 +605,90 @@ test("the sweep report opens the sealed summaries without unpacking them, and fa
   assert.notEqual(r.status, 0);
   const left = spawnSync("find", [r.runner, "-type", "l", "-o", "-name", "extra"], { encoding: "utf8" }).stdout;
   assert.equal(left, "");
+});
+
+const planStep = (name) => stepsOf("deploy-honeycomb.yaml", "plan").find((s) => s.name === name);
+
+test("the Honeycomb plan job hands the app key only to steps before any source code runs, and the post gets an issues token", () => {
+  const steps = stepsOf("deploy-honeycomb.yaml", "plan");
+  const source = steps.findIndex((s) => s.name === "Thresholds agree with the board");
+  assert.ok(source > 0);
+  assert.deepEqual(steps.slice(source).filter((s) => secretNames(s).includes("REPORTER_APP_KEY")), []);
+  const mint = steps.findIndex((s) => s.id === "issues");
+  assert.ok(mint >= 0 && mint < source);
+  assert.equal(steps[mint].with.permissions, '{"issues":"write"}');
+  const post = planStep("Post the plan");
+  assert.equal(post.env.GH_TOKEN, "${{ steps.issues.outputs.token }}");
+  assert.equal(post.env.GH_REPO, "termenbox/termenbox-source");
+  assert.equal(post.env.SHA, "${{ steps.source.outputs.sha }}");
+  assert.equal(post.env.ATTEMPT, "${{ github.run_attempt }}");
+  assert.equal(post.if, "always() && steps.plan.conclusion != 'skipped'");
+});
+
+test("the Honeycomb apply checks out the very commit the plan job read", () => {
+  const { jobs } = workflow("deploy-honeycomb.yaml");
+  const steps = jobs.plan.steps;
+  const at = steps.findIndex((s) => s.id === "source");
+  assert.ok(at > steps.findIndex((s) => /\/checkout-private@/.test(s.uses || "")));
+  assert.ok(at < steps.findIndex((s) => s.name === "Thresholds agree with the board"));
+  assert.equal(jobs.plan.outputs.sha, "${{ steps.source.outputs.sha }}");
+  assert.equal(jobs.apply.needs, "plan");
+  assert.equal(jobs.apply.steps.find((s) => /\/checkout-private@/.test(s.uses || "")).with.sha, "${{ needs.plan.outputs.sha }}");
+  const t = mkdtempSync(join(tmp, "source-"));
+  const run = (git) => {
+    writeFileSync(join(t, "git"), `#!/bin/sh\n${git}\n`);
+    chmodSync(join(t, "git"), 0o755);
+    writeFileSync(join(t, "out"), "");
+    return sh(steps[at].run, { PATH: `${t}:${process.env.PATH}`, GITHUB_OUTPUT: join(t, "out") }, t).status;
+  };
+  assert.equal(run(`echo ${"a".repeat(40)}`), 0);
+  assert.equal(readFileSync(join(t, "out"), "utf8"), `sha=${"a".repeat(40)}\n`);
+  // an empty value would make the apply take the head of the branch
+  assert.notEqual(run("exit 128"), 0);
+  assert.notEqual(run("echo"), 0);
+});
+
+test("the Honeycomb plan goes whole to the source issue; the public log says the result and the issue number", () => {
+  const plan = planStep("Terraform plan").run, post = planStep("Post the plan").run;
+  const listed = `case "$*" in\n *graphql*) echo 'poster[bot]' ;;\n *creator=poster\\[bot\\]*) echo 7 ;;\n "issue comment"*) while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" > posted; shift; done ;;\n *) exit 1 ;;\nesac`;
+  const run = (tag, { code = 0, gh = listed, lines = "echo 'query = private-definition'" } = {}) => {
+    const t = mkdtempSync(join(tmp, "plan-" + tag + "-"));
+    const stub = (name, body) => { writeFileSync(join(t, name), `#!/bin/sh\n${body}\n`); chmodSync(join(t, name), 0o755); };
+    stub("terraform", `${lines}\necho 'api_key = hidden'\necho '  ~ target = "old@private.example" -> "new@private.example"'\necho '  alert_email = ops@private.example'\nexit ${code}`);
+    stub("gh", gh);
+    const env = { PATH: `${t}:${process.env.PATH}`, RUNNER_TEMP: t, RUN_URL: "u", SHA: "abc123", ATTEMPT: "2" };
+    writeFileSync(join(t, "plan.sh"), plan);
+    const planned = spawnSync("bash", [join(root, "scripts/quiet.sh"), join(t, "plan.sh")], { cwd: t, env, encoding: "utf8" });
+    const posted = sh(post, { ...env, PLAN_RESULT: planned.status ? "failure" : "success" }, t);
+    const body = readdirSync(t).includes("posted") ? readFileSync(join(t, "posted"), "utf8") : "";
+    return { planned: planned.status, status: posted.status, out: planned.stdout + planned.stderr + posted.stdout + posted.stderr, body };
+  };
+  for (const [tag, code, result] of [["ok", 0, "success"], ["bad", 1, "failure"]]) {
+    const r = run(tag, { code, lines: "i=0; while [ $i -lt 100 ]; do echo \"query = private-definition $i\"; i=$((i+1)); done" });
+    assert.equal(r.planned, code);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.body, /^Plan (success|failure) of source commit abc123, run u \(attempt 2\)$/m);
+    assert.match(r.body, /private-definition 0$[\s\S]*private-definition 99$/m);
+    // a changed recipient shows as a changed line, with no address in it
+    assert.match(r.body, /~ target = "<email>" -> "<email>"/);
+    assert.match(r.body, /alert_email = <email>/);
+    assert.doesNotMatch(r.body + r.out, /hidden|@private/);
+    assert.doesNotMatch(r.out, /private-definition/);
+    assert.match(r.out, new RegExp(`^plan ${result}: .*#7 `, "m"));
+  }
+  const large = run("large", { lines: "head -c 70000 /dev/zero | tr '\\0' x; echo" });
+  assert.notEqual(large.status, 0);
+  assert.equal(large.body, "");
+  assert.match(large.out, /too large/);
+  // no open issue of the posting app: one is created
+  const fresh = run("fresh", { gh: listed.replace("echo 7 ;;", ";;").replace('"issue comment"*)', '"issue create"*) echo https://x/issues/9 ;;\n "issue comment"*)') });
+  assert.match(fresh.out, /#9 /);
+  for (const [tag, gh] of [["who", "exit 1"], ["list", `case "$*" in *graphql*) echo 'poster[bot]' ;; *) exit 1 ;; esac`],
+    ["comment", listed.replace('"issue comment"*)', '"issue comment"*) echo private-definition >&2; exit 1 ;;\n never)')]]) {
+    const r = run(tag, { gh });
+    assert.notEqual(r.status, 0, tag);
+    assert.doesNotMatch(r.out, /private-definition/, tag);
+  }
 });
 
 test("the probe's public rows carry no screen or error text", () => {
