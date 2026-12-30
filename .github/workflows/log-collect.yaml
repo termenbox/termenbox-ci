@@ -59,13 +59,14 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      # An app of its own, installed on the logs repo only: its key reaches nothing else.
+      # The dispatcher app, installed on this repo and the logs repo. The token is narrowed to the logs repo; nothing read from
+      # an artifact is executed, since the key itself can also write this repo.
       - name: Mint a token for the logs repo
         id: logs
         uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          app-id: ${{ secrets.LOGS_APP_ID }}
-          app-key: ${{ secrets.LOGS_APP_KEY }}
+          app-id: ${{ secrets.DISPATCHER_APP_ID }}
+          app-key: ${{ secrets.DISPATCHER_APP_KEY }}
           repository: termenbox/termenbox-ci-logs
           permissions: '{"contents":"write"}'
       - name: Keep the sealed logs
