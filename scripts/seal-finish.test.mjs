@@ -245,3 +245,10 @@ assert seen > 50, "the walk found too few uses"
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
 });
+
+test("a step that runs the source's browser scripts keeps the silent shell or redirects its output", () => {
+  const text = readFileSync(new URL("../.github/workflows/ci.yaml", import.meta.url), "utf8");
+  const steps = text.split(/^      - /m).filter((s) => /node e2e\//.test(s) && /^        shell: bash$/m.test(s));
+  const loud = steps.filter((s) => !/quiet\.log/.test(s)).map((s) => s.split("\n")[0]);
+  assert.deepEqual(loud, []);
+});
