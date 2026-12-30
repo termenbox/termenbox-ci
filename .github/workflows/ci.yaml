@@ -49,6 +49,8 @@ on:
         required: false
         default: ''
     outputs:
+      ok:
+        value: ${{ jobs.ci.outputs.ok }}
       docs-state:
         value: ${{ jobs.ci.outputs.docs-state }}
       docs-description:
@@ -2177,6 +2179,7 @@ jobs:
       fail: ${{ steps.finish.outputs.summary }}
       docs-state: ${{ steps.docs.outputs.state }}
       docs-description: ${{ steps.docs.outputs.desc }}
+      ok: ${{ steps.ok.outputs.ok }}
     steps:
       - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
 
@@ -2208,6 +2211,11 @@ jobs:
               print("not green: " + ", ".join(bad))
               sys.exit(1)
           '
+
+      # read by the caller of a private run: true only when the step above passed
+      - id: ok
+        shell: bash
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - if: always() && !inputs.private
         id: finish
