@@ -130,7 +130,15 @@ jobs:
             echo; echo 'Journey:'; echo '```'; grep '^JOURNEY' "$RUNNER_TEMP/journey.txt" || echo 'no JOURNEY line'; echo '```'
             echo; echo 'Scorecard:'; echo '```'; cat "$RUNNER_TEMP/scorecard.txt"; echo '```'
           } > "$RUNNER_TEMP/summary.md"
-          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/summary.md"
+          # the public summary holds fixed words and counts; the readings are in the log and the pull request
+          surfaces=failed; grep -q 'every surface shows' "$RUNNER_TEMP/surfaces.txt" && surfaces=ok
+          chapters=$(node -e '
+            const l = require("fs").readFileSync(process.env.RUNNER_TEMP + "/journey.txt", "utf8").split("\n").find((x) => x.startsWith("JOURNEY "));
+            const c = l ? JSON.parse(l.slice(8)).chapters : [];
+            console.log(c.filter((x) => x.status === "pass").length + " of " + c.length);
+          ') || chapters=unknown
+          { echo '### Docs weekly'; echo; echo "surfaces: $surfaces"; echo "journey chapters passed: $chapters"; } >> "$GITHUB_STEP_SUMMARY"
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       - id: docs-pub

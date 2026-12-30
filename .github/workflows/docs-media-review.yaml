@@ -121,7 +121,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ steps.ask.outputs.run_id }}
-        run: gh run download "$RUN_ID" -R "${{ github.repository }}" --name "docs-media-$RUN_ID" --dir "$RUNNER_TEMP/render"
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
+        run: |
+          d="$RUNNER_TEMP/sealed"
+          gh run download "$RUN_ID" -R "${{ github.repository }}" --name "docs-media-$RUN_ID-files-log-sealed" --dir "$d"
+          k=$(openssl pkeyutl -decrypt -inkey <(printf '%s\n' "$LOG_OPEN_KEY") -pkeyopt rsa_padding_mode:oaep -in "$d/key.enc")
+          printf '%s' "$k" | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in "$d/quiet.log.enc" -out "$d/render.tar.gz"
+          mkdir -p "$RUNNER_TEMP/render"
+          tar --no-same-owner -xzf "$d/render.tar.gz" -C "$RUNNER_TEMP/render" --strip-components=1 media
+          [ -z "$(find "$RUNNER_TEMP/render" ! -type f ! -type d)" ] || { echo "the render holds something that is not a file"; exit 1; }
 
       # The approved files travel in a branch the owner opens as a pull request: a pull request opened with the workflow token would
       # not start CI, and `develop` takes only squashed pull requests with green CI. The branch also fills any media markers already
@@ -211,6 +219,7 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
+            ${{ secrets.LOG_OPEN_KEY }}
             ${{ secrets.PUBLISHER_APP_KEY }}
             ${{ secrets.GITHUB_TOKEN }}
             ${{ secrets.REPORTER_APP_KEY }}

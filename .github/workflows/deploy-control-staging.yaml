@@ -7,7 +7,7 @@ run-name: "Deploy control plane staging · ${{ inputs.sha || 'head of develop' }
 # signing secret (POLICY_SIGNER) belongs to the owner: when the Worker has none, this workflow makes a temporary key, puts it in
 # as the secret through stdin and prints only its public half. The owner replaces it with their own `wrangler secret put
 # POLICY_SIGNER` before any server is claimed: a box that already trusts the temporary key accepts a new one only inside a
-# policy the old key signed. Only status lines are printed, never wrangler's raw output.
+# policy the old key signed. The log is sealed; the summary holds the health code and a new temporary public key.
 on:
   workflow_dispatch:
     inputs:
@@ -22,6 +22,9 @@ concurrency:
   group: deploy-control-staging
 jobs:
   deploy:
+    defaults:
+      run:
+        shell: quiet {0}
     name: Deploy control plane staging (cloud)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -31,6 +34,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.STAGING_CLOUDFLARE_ACCOUNT_ID }}
       WRANGLER: wrangler@3.114.0
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           sha: ${{ inputs.sha }}
@@ -86,11 +90,22 @@ jobs:
           key=$(openssl genpkey -algorithm ed25519 -outform DER | base64 -w0)
           printf '%s' "$key" | npx --yes "$WRANGLER" secret put POLICY_SIGNER --env staging >/dev/null 2>&1 || { echo "secret POLICY_SIGNER failed"; exit 1; }
           pub=$(printf '%s' "$key" | base64 -d | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 -w0)
-          echo "signing key: temporary, public half $pub"
-          echo "replace it with your own before claiming a server"
+          echo "signing key: temporary, public half $pub" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "replace it with your own before claiming a server" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Health
         run: |
           sleep 5
           code=$(curl -s -o /dev/null -w '%{http_code}' "${{ steps.deploy.outputs.url }}/v1/health")
-          echo "health: $code"
+          echo "health: $code" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$code" = 200 ]
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: deploy-control-staging
+          status: ${{ job.status }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          secrets: |-
+            ${{ secrets.STAGING_CLOUDFLARE_API_TOKEN }}
+            ${{ secrets.STAGING_CLOUDFLARE_ACCOUNT_ID }}
+            ${{ secrets.REPORTER_APP_KEY }}

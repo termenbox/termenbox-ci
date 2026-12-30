@@ -186,23 +186,6 @@ jobs:
         if: steps.pick.outputs.go == 'true'
         run: node scripts/docs-media-review-page.mjs media
 
-      # A failed render leaves what it kept: the videos that passed and the one the flicker check rejected.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure() && steps.pick.outputs.go == 'true'
-        with:
-          name: docs-media-failed-${{ github.run_id }}
-          path: media
-          retention-days: 3
-          if-no-files-found: ignore
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: steps.pick.outputs.go == 'true'
-        with:
-          name: docs-media-${{ github.run_id }}
-          path: media
-          retention-days: 7
-          if-no-files-found: error
-
       # The review body is written here, by the source's script, with no secret in this job; the job after it only posts it.
       - name: Write the review body
         if: steps.pick.outputs.go == 'true'
@@ -216,14 +199,6 @@ jobs:
             printf '\n\n**Not rendered** (each failed its own check; dispatch Docs Media again with these case ids): %s\n' "$(cat "$RUNNER_TEMP/failed.txt")" >> review/body.md
           fi
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: steps.pick.outputs.go == 'true'
-        with:
-          name: docs-media-review-${{ github.run_id }}
-          path: review
-          retention-days: 7
-          if-no-files-found: error
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -234,6 +209,21 @@ jobs:
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.REPORTER_APP_KEY }}
+
+      # The videos and the review body leave the job sealed: a tarball takes the quiet log's place, after the log is sealed.
+      # A failed render still leaves what it kept.
+      - if: always() && steps.pick.outputs.go == 'true'
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find media -type f -print -quit 2>/dev/null)" ] || exit 0
+          dirs=media; [ ! -d review ] || dirs="media review"
+          tar -czf "$RUNNER_TEMP/quiet.log" $dirs >/dev/null 2>&1
+          echo packed=true >> "$GITHUB_OUTPUT"
+      - if: always() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: docs-media-${{ github.run_id }}-files
 
   publish:
     name: Preview and open the review
@@ -250,13 +240,19 @@ jobs:
       # No checkout and no source script: the videos and the review body are data made in the job before. Node is the runner's.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: docs-media-${{ github.run_id }}
-          path: media
+          name: docs-media-${{ github.run_id }}-files-log-sealed
+          path: ${{ runner.temp }}/sealed
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: docs-media-review-${{ github.run_id }}
-          path: review
+      # Only these two folders are taken from the tarball, and only plain files and folders are accepted in them.
+      - name: Open the render
+        env:
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
+        run: |
+          d="$RUNNER_TEMP/sealed"
+          k=$(openssl pkeyutl -decrypt -inkey <(printf '%s\n' "$LOG_OPEN_KEY") -pkeyopt rsa_padding_mode:oaep -in "$d/key.enc")
+          printf '%s' "$k" | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in "$d/quiet.log.enc" -out "$d/render.tar.gz"
+          tar --no-same-owner -xzf "$d/render.tar.gz" media review
+          [ -z "$(find media review ! -type f ! -type d)" ] || { echo "the render holds something that is not a file"; exit 1; }
 
       - name: Install Wrangler
         run: npm install -g --ignore-scripts wrangler@4.158.0
@@ -309,4 +305,5 @@ jobs:
           secrets: |-
             ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
             ${{ secrets.CLOUDFLARE_API_TOKEN }}
+            ${{ secrets.LOG_OPEN_KEY }}
             ${{ secrets.REPORTER_APP_KEY }}

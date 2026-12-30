@@ -6,7 +6,7 @@ name: Latency bench
 # against the real server on the session daemon host. It prints the per-hop table of each round plus the link's own raw readings
 # (ping, raw TCP) as the noise control. Only the probe's tables and the `link` lines reach the log (ids, times and sizes, never
 # terminal bytes); every build output goes to a file that is uploaded encrypted, the probe's JSON and the server's stamps are
-# uploaded as an artifact. Never add a pull_request trigger: a fork PR could change this file and print the checkout.
+# uploaded encrypted too. Never add a pull_request trigger: a fork PR could change this file and print the checkout.
 on:
   workflow_dispatch:
     inputs:
@@ -92,13 +92,6 @@ jobs:
           cat ../rows.txt
           echo "exit=$rc" >> "$GITHUB_OUTPUT"
           { echo '```'; cat ../rows.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: latency-bench-json
-          path: out
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Gather the log
         if: always()
         run: |
@@ -110,6 +103,18 @@ jobs:
         with:
           name: latency-bench
           status: ${{ job.status }}
+      # The number files leave the job sealed: a tarball takes the quiet log's place, after the log is sealed.
+      - if: always()
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find out -type f -print -quit 2>/dev/null)" ] || exit 0
+          tar -czf "$RUNNER_TEMP/quiet.log" out >/dev/null 2>&1
+          echo packed=true >> "$GITHUB_OUTPUT"
+      - if: always() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: latency-bench-files
       - name: Result
         env:
           BUILD: ${{ steps.build.outputs.exit }}

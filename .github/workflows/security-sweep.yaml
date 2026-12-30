@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      summary: ${{ steps.tools.outputs.summary }}
+      sealed: ${{ steps.tools.outputs.sealed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -80,8 +80,11 @@ jobs:
           SWEEP_SUMMARY: ${{ runner.temp }}/tools-summary.txt
         run: |
           rc=0
-          sh sweep/security-sweep.sh --tools || rc=$?
-          { echo 'summary<<EOF'; cat "$SWEEP_SUMMARY"; echo EOF; } >> "$GITHUB_OUTPUT"
+          sh sweep/security-sweep.sh --tools >/dev/null 2>&1 || rc=$?
+          # The counts are printed; the names of the failing checks leave this job sealed.
+          head -n1 "$SWEEP_SUMMARY" 2>/dev/null || echo "sweep: did not finish"
+          [ ! -f "$SWEEP_SUMMARY" ] || bash review/hand.sh seal "$SWEEP_SUMMARY" "$RUNNER_TEMP/hand"
+          [ ! -d "$RUNNER_TEMP/hand" ] || echo "sealed=$(tar -C "$RUNNER_TEMP/hand" -cz . | base64 -w0)" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
   sweep:
@@ -93,7 +96,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      summary: ${{ steps.sweep.outputs.summary }}
+      sealed: ${{ steps.sweep.outputs.sealed }}
       versions: ${{ steps.sweep.outputs.versions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -120,9 +123,11 @@ jobs:
         run: |
           [ -z "$LAST_VERSIONS" ] || printf '%s\n' "$LAST_VERSIONS" | tr ' ' '\n' | paste - - > "$SWEEP_STATE"
           rc=0
-          sh sweep/security-sweep.sh || rc=$?
-          # Counts and failing check names only: that is all the script prints, and all that leaves this job.
-          { echo 'summary<<EOF'; cat "$SWEEP_SUMMARY"; echo EOF; } >> "$GITHUB_OUTPUT"
+          sh sweep/security-sweep.sh >/dev/null 2>&1 || rc=$?
+          # The counts are printed; the names of the failing checks leave this job sealed.
+          head -n1 "$SWEEP_SUMMARY" 2>/dev/null || echo "sweep: did not finish"
+          [ ! -f "$SWEEP_SUMMARY" ] || bash review/hand.sh seal "$SWEEP_SUMMARY" "$RUNNER_TEMP/hand"
+          [ ! -d "$RUNNER_TEMP/hand" ] || echo "sealed=$(tar -C "$RUNNER_TEMP/hand" -cz . | base64 -w0)" >> "$GITHUB_OUTPUT"
           echo "versions=$(awk '{ printf "%s%s %s", (NR>1 ? " " : ""), $1, $2 }' "$SWEEP_STATE")" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
@@ -133,8 +138,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: security
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Token for the review repo
         id: reviews
         uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -148,13 +158,18 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.reviews.outputs.token }}
           REVIEW_REPO: termenbox/termenbox-security
-          SUMMARY: ${{ needs.sweep.outputs.summary }}
-          TOOLS: ${{ needs.tools.outputs.summary }}
+          SEALED_SWEEP: ${{ needs.sweep.outputs.sealed }}
+          SEALED_TOOLS: ${{ needs.tools.outputs.sealed }}
+          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
           VERSIONS: ${{ needs.sweep.outputs.versions }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          [ -n "$SUMMARY" ] || SUMMARY='sweep: did not finish'
-          [ -n "$TOOLS" ] || TOOLS='sweep: did not finish'
+          opened() {  # <sealed value> <file name>
+            d="$RUNNER_TEMP/in/$2"; mkdir -p "$d"
+            [ -n "$1" ] && printf '%s' "$1" | base64 -d | tar -C "$d" -xz 2>/dev/null && bash review/hand.sh open "$d" "$2" "$d/clear" 2>/dev/null && cat "$d/clear"
+          }
+          SUMMARY=$(opened "$SEALED_SWEEP" sweep-summary.txt) || SUMMARY='sweep: did not finish'
+          TOOLS=$(opened "$SEALED_TOOLS" tools-summary.txt) || TOOLS='sweep: did not finish'
           month=$(date -u +%Y-%m)
           num=$(gh issue list -R "$REVIEW_REPO" -l sweep -s open --search "Sweep $month in:title" -L 1 --json number -q '.[0].number')
           if [ -z "$num" ]; then
