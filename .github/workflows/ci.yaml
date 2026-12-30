@@ -1134,7 +1134,6 @@ jobs:
       - run: pnpm --filter termenbox-client run e2e:build
 
       - name: Run the scripts (suite:size:ratio[:shard i/n] list from the matrix)
-        shell: bash
         working-directory: packages/client
         env:
           # HOME is not set here: an empty string for chromium reaches the server and the browser as HOME="".
@@ -1249,7 +1248,6 @@ jobs:
         run: test -f packages/client/dist/index.html && test -d packages/client/e2e/dist
 
       - name: Run the scripts (suite:size:ratio list from the matrix)
-        shell: bash
         working-directory: packages/client
         env:
           # HOME is not set here: an empty string for chromium reaches the server and the browser as HOME="".
