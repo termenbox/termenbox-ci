@@ -55,8 +55,13 @@ if (a[0] === "api") {
   else console.log(String(state.private));
 } else if (a[1] === "view") process.exit(state.releases.some((r) => r.tag_name === a[2]) ? 0 : 1);
 else if (a[1] === "create" || a[1] === "upload") {
-  if (state.fail === a[1]) { console.log("secret-looking output of gh"); console.error("LOG TEXT in gh stderr"); process.exit(1); }
-  keep(a.slice(3).filter((x) => x.startsWith("/")));
+  const files = a.slice(3).filter((x) => x.startsWith("/"));
+  if (state.fail === a[1] || files.some((f) => path.basename(f) === state.fail)) { console.log("secret-looking output of gh"); console.error("LOG TEXT in gh stderr"); process.exit(1); }
+  keep(files);
+  if (a[1] === "create") {
+    state.releases.push({ tag_name: a[2], published_at: new Date().toISOString(), assets: [] });
+    fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(state));
+  }
 }
 `;
 const bin = join(tmp, "bin");
@@ -164,7 +169,7 @@ test("an oversized, expired or unopenable artifact is left out; the others are k
   });
   assert.equal(got.r.status, 1);
   assert.deepEqual(Object.keys(got.assets), ["good.log"]);
-  assert.match(got.out, /4 artifact\(s\) could not be read/);
+  assert.match(got.out, /4 artifact\(s\) could not be read or kept/);
   assert.doesNotMatch(got.out, /FOREIGN|fine|Traceback/);
 });
 
@@ -173,6 +178,35 @@ test("a long log keeps its end", () => {
   assert.equal(got.r.status, 0, got.out);
   assert.match(got.assets["a.log"], /^\[\.\.\.cut\.\.\.\]\n[\s\S]*END\n$/);
   assert.doesNotMatch(got.assets["a.log"], /START/);
+});
+
+test("each log is published before the next one is opened, smallest first, so a later one cannot lose it", () => {
+  const got = collect({
+    artifacts: {
+      "big-log-sealed": [sealed("big\n"), { size_in_bytes: 5000, id: 7 }],
+      "small-log-sealed": [sealed("small\n"), { size_in_bytes: 10, id: 8 }],
+    },
+    fail: "big.log",
+  });
+  assert.equal(got.r.status, 1);
+  assert.deepEqual(got.assets, { "small.log": "small\n" });
+  const steps = got.calls.map((c) => c.args.join(" ")).filter((c) => /\/zip|release (create|upload) /.test(c))
+    .map((c) => (c.includes("/zip") ? "open " + /artifacts\/(\d+)/.exec(c)[1] : c.split(" ")[1]));
+  assert.deepEqual(steps, ["open 8", "create", "open 7", "upload"]);
+  assert.match(got.out, /1 log\(s\) kept/);
+  assert.doesNotMatch(got.out, /LOG TEXT|secret-looking|Traceback/);
+});
+
+test("a log that takes too long to scrub is left out, and so is what the time budget does not reach", () => {
+  const long = sealed("a line of the log\n".repeat(100000));
+  const slow = collect({ artifacts: { "a-log-sealed": long }, env: { SCRUB_SECONDS: "0.001" } });
+  assert.equal(slow.r.status, 1, slow.out);
+  assert.deepEqual(slow.assets, {});
+  assert.match(slow.out, /1 artifact\(s\) could not be read or kept/);
+  assert.doesNotMatch(slow.out, /a line of|Traceback/);
+  const late = collect({ artifacts: { "a-log-sealed": long, "b-log-sealed": long }, env: { BUDGET_SECONDS: "0" } });
+  assert.equal(late.r.status, 1, late.out);
+  assert.match(late.out, /2 artifact\(s\) could not be read or kept/);
 });
 
 test("a failing gh prints none of its output", () => {
@@ -264,6 +298,8 @@ test("the collector follows completed runs of main, never a fork's, and keeps it
   const t = collector();
   assert.match(t, /head_repository\.full_name == github\.repository/);
   assert.match(t, /repository: termenbox\/termenbox-ci-logs/);
+  // an app of its own, installed on the logs repo only: no other app's key may be able to reach it, or it the source
+  assert.deepEqual([...t.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]).sort(), ["LOGS_APP_ID", "LOGS_APP_KEY", "LOG_OPEN_KEY"]);
   assert.match(t, /permissions: '\{"contents":"write"\}'/);
   for (const m of t.matchAll(/run:\s*(.*)/g)) assert.doesNotMatch(m[1], /\$\{\{/);
 });

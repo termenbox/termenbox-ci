@@ -59,12 +59,13 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      # An app of its own, installed on the logs repo only: its key reaches nothing else.
       - name: Mint a token for the logs repo
         id: logs
-        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          app-id: ${{ secrets.LOGS_APP_ID }}
+          app-key: ${{ secrets.LOGS_APP_KEY }}
           repository: termenbox/termenbox-ci-logs
           permissions: '{"contents":"write"}'
       - name: Keep the sealed logs

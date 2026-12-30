@@ -4,7 +4,7 @@
 Used by .github/workflows/log-collect.yaml. Reads from the environment: RUN_ID and SOURCE_REPO (the finished run),
 GH_TOKEN (reads that run's artifacts), LOGS_TOKEN (contents write on the logs repo), LOG_OPEN_KEY (the private half of
 the log seal) and RUNNER_TEMP. Each `<name>-log-sealed` artifact becomes `<name>.log`, scrubbed, attached to the release
-`run-<id>`; releases older than KEEP_DAYS are deleted.
+`run-<id>` as soon as it is ready, smallest first, so a huge or stuck log cannot lose the others; releases older than KEEP_DAYS are deleted.
 
 The artifacts are untrusted input: two members are read by their exact names, with bounded sizes, nothing is extracted by
 path or executed, and the asset name is rebuilt from a restricted alphabet. This runs in a public repo, so it prints only
@@ -14,9 +14,11 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,7 +30,9 @@ KEEP_DAYS = 14
 MAX_ARTIFACTS = 200
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_KEY_BYTES = 4096
-MAX_LOG_BYTES = 20 * 1024 * 1024  # a longer log keeps its end
+MAX_LOG_BYTES = 8 * 1024 * 1024  # a longer log keeps its end
+SCRUB_SECONDS = 60  # for one log
+BUDGET_SECONDS = 360  # no log is opened after this, so the run ends by itself before the job's time limit
 CUT = "[...cut...]\n"
 
 
@@ -60,7 +64,7 @@ def artifacts(repo, run_id, token):
     for a in gh_lines("listing the artifacts", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100", jq, token):
         if a["name"].endswith(SUFFIX) and (a["name"] not in found or a["id"] > found[a["name"]]["id"]):
             found[a["name"]] = a
-    return sorted(found.values(), key=lambda a: a["name"])
+    return sorted(found.values(), key=lambda a: (a["size_in_bytes"], a["name"]))
 
 
 def asset_name(artifact, taken):
@@ -102,41 +106,60 @@ def open_sealed(artifact, repo, token, key_file, work):
     return CUT.encode() + data if size > limit else data
 
 
-def write_logs(found, repo, token, work):
-    """(paths of the clear logs, how many artifacts could not be read)."""
+def too_slow(*_):
+    raise Failed("scrubbing took too long")
+
+
+def timed_scrub(text, secrets):
+    signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, float(os.environ.get("SCRUB_SECONDS") or SCRUB_SECONDS))
+    try:
+        return scrub(text, secrets)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def keep_logs(found, repo, run_id, token, logs_token, work):
+    """Publishes the clear logs one by one. (how many were kept, how many artifacts could not be read or kept)."""
     key_file = os.path.join(work, "open.key")
     with open(os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(os.environ["LOG_OPEN_KEY"].rstrip("\n") + "\n")
     secrets = {k: os.environ.get(k, "") for k in ("LOG_OPEN_KEY", "LOGS_TOKEN", "GH_TOKEN")}
-    out = os.path.join(work, "out")
-    os.mkdir(out)
-    paths, taken, bad = [], set(), max(0, len(found) - MAX_ARTIFACTS)
+    taken, kept, bad = set(), 0, max(0, len(found) - MAX_ARTIFACTS)
+    deadline = time.monotonic() + float(os.environ.get("BUDGET_SECONDS") or BUDGET_SECONDS)
     for a in found[:MAX_ARTIFACTS]:
-        try:
-            text = scrub(open_sealed(a, repo, token, key_file, work).decode("utf-8", "replace"), secrets)
-        except Exception:  # one bad artifact must not lose the others
+        if time.monotonic() >= deadline:
             bad += 1
             continue
-        path = os.path.join(out, asset_name(a["name"], taken))
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text or "(empty log)\n")  # GitHub refuses an empty asset
-        paths.append(path)
+        try:
+            text = timed_scrub(open_sealed(a, repo, token, key_file, work).decode("utf-8", "replace"), secrets)
+            path = os.path.join(work, asset_name(a["name"], taken))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text or "(empty log)\n")  # GitHub refuses an empty asset
+            publish(path, repo, run_id, logs_token)
+            os.remove(path)
+            kept += 1
+        except Exception:  # one bad artifact must not lose the others
+            bad += 1
     os.remove(key_file)
-    return paths, bad
+    return kept, bad
 
 
-def publish(paths, repo, run_id, token):
+def require_private(token):
     if run("reading the logs repo", ["gh", "api", f"repos/{LOGS_REPO}", "--jq", ".private"], token).strip() != b"true":
         raise Failed("the logs repo is not private: nothing is uploaded")
+
+
+def publish(path, repo, run_id, token):
     tag = f"run-{run_id}"
     exists = subprocess.run(["gh", "release", "view", tag, "-R", LOGS_REPO], env={**os.environ, "GH_TOKEN": token},
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     if exists:
-        run("uploading the logs", ["gh", "release", "upload", tag, *paths, "-R", LOGS_REPO, "--clobber"], token)
+        run("uploading a log", ["gh", "release", "upload", tag, path, "-R", LOGS_REPO, "--clobber"], token)
         run("publishing the release", ["gh", "release", "edit", tag, "-R", LOGS_REPO, "--draft=false"], token)
     else:
         notes = f"https://github.com/{repo}/actions/runs/{run_id}"
-        run("creating the release", ["gh", "release", "create", tag, *paths, "-R", LOGS_REPO, "--title", tag, "--notes", notes], token)
+        run("creating the release", ["gh", "release", "create", tag, path, "-R", LOGS_REPO, "--title", tag, "--notes", notes], token)
 
 
 def age_stamp(release):
@@ -168,16 +191,15 @@ def main():
     if found:
         if not os.environ.get("LOG_OPEN_KEY"):
             raise Failed("there is no open key")
+        require_private(logs_token)
         with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as work:
-            paths, bad = write_logs(found, repo, token, work)
-            if paths:
-                publish(paths, repo, run_id, logs_token)
-            print(f"log_collect: {len(paths)} log(s) kept")
+            kept, bad = keep_logs(found, repo, run_id, token, logs_token, work)
+            print(f"log_collect: {kept} log(s) kept")
     else:
         print("log_collect: no sealed log in this run")
     prune(logs_token)
     if bad:
-        raise Failed(f"{bad} artifact(s) could not be read")
+        raise Failed(f"{bad} artifact(s) could not be read or kept")
 
 
 if __name__ == "__main__":
