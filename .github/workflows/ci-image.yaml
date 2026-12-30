@@ -91,7 +91,10 @@ jobs:
         id: push
         env:
           BUILDKIT_PROGRESS: quiet
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
         with:
+          provenance: false
           context: .
           file: docker/Dockerfile.ci
           push: true

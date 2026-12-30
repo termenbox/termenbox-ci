@@ -1,9 +1,10 @@
 name: Log collect
 
 # Jobs seal their logs to the public key in .github/keys. After a run of a workflow listed here, this opens the sealed
-# logs, scrubs them and keeps them as clear text in a private repo (scripts/log_collect.py). It runs the default branch's
-# file and script and nothing from the run that started it: the artifacts are data. A workflow that seals or finishes a
-# log, or calls one that does, must be listed (scripts/log-collect.test.mjs checks it).
+# logs, scrubs them and keeps them as clear text in a private repo (scripts/log_collect.py). A tarball of run files
+# (`-files`) is kept there as it is: not unpacked and not scrubbed. It runs the default branch's file and script and
+# nothing from the run that started it: the artifacts are data. A workflow that seals or finishes a log, or calls one
+# that does, must be listed (scripts/log-collect.test.mjs checks it).
 
 on:
   # zizmor: ignore[dangerous-triggers] follows runs of main in this repo only; no code of the followed run is executed

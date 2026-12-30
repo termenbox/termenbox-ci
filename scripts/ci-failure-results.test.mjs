@@ -72,3 +72,23 @@ print("ok")
 `, new URL(".", import.meta.url).pathname], { encoding: "utf8", timeout: 20000 });
   assert.equal(r.stdout, "ok\n", r.stderr || "timed out");
 });
+
+test("the job output names the job and its step only; the private comment still names the tests", () => {
+  const dir = mkdtempSync(join(tmpdir(), "summary-"));
+  const log = join(dir, "quiet.log"), out = join(dir, "comment.md");
+  const script = new URL("ci_failure.py", import.meta.url).pathname;
+  const py = (...args) => spawnSync("python3", ["-I", script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  const failing = "test area::some_case ... FAILED\nerror during build:\n  cannot read a thing\n  FAIL: Error: a value differs\n";
+  writeFileSync(log, failing + "::termenbox-step-failed:: id=build_1 exit=1 cmd=make\n");
+  assert.equal(py("summary", "--job", "unit", "--log", log).stdout, "unit failed at build_1\n");
+  for (const id of ["__run_3", "", "free text", "a.b(c)"]) {
+    writeFileSync(log, failing + `::termenbox-step-failed:: id=${id} exit=1 cmd=make\n`);
+    assert.equal(py("summary", "--job", "unit", "--log", log).stdout, "unit failed\n", id);
+  }
+  writeFileSync(log, failing);
+  assert.equal(py("comment", "--sha", "a".repeat(40), "--job", "unit", "--run-url", "u", "--log", log, "--out", out).status, 0);
+  const body = readFileSync(out, "utf8");
+  assert.match(body, /- `area::some_case`/);
+  assert.match(body, /- `build error: cannot read a thing`/);
+  assert.match(body, /- `assertion: a value differs`/);
+});

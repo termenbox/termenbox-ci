@@ -3,7 +3,7 @@
 
 Used by .github/actions/finish on a failure only. Subcommands:
 
-  summary --job J --log FILE          one line (<= 100 chars) naming the job, its failing step id and the first failing test names
+  summary --job J --log FILE          one line (<= 100 chars) naming the job and its failing step id, nothing from the log's text
   describe-needs  (NEEDS json on stdin)  the commit-status description (<= 140 chars) of the `ci` job
   comment --sha S --job J --run-url U --log FILE --out FILE   the issue comment: header, failing test names, last 150 log lines, scrubbed
   results --sha S --job J --run-url U --log FILE --out FILE --json FILE   every test that ran, passed or failed: a short issue comment and the full JSON, scrubbed
@@ -167,20 +167,15 @@ def failed_step(log):
     return marks[-1] if marks else None
 
 
-def summary(job, log, environ):
-    """`job: name, name, name`, else `job failed at step`, else `job failed`; scrubbed, at most 100 characters."""
-    # the job and step ids come from the workflow, not the log; the runner's own env (GITHUB_JOB) would blank them
+def summary(job, log):
+    """`job failed at step`, else `job failed`; at most 100 characters. The line is public: a step id in any other shape
+    than a plain one is left out, and test names go only into the private comment."""
+    # the job id comes from the workflow, not the log
     job = short_name(job, 40)
-    names = [short_name(scrub(n, environ), 40) for n in parse_test_names(log)[:3]]
     step = failed_step(log)
-    if names:
-        line = f"{job}: " + ", ".join(names)
-    elif step and step[0] and not step[0].startswith("__"):
-        line = f"{job} failed at {short_name(step[0], 30)}"
-    else:
-        line = f"{job} failed"
-    line = line.replace("\n", " ")
-    return line if len(line) <= 100 else line[:97] + "..."
+    if step and re.fullmatch(r"[A-Za-z0-9_-]+", step[0]) and not step[0].startswith("__"):
+        return f"{job} failed at {short_name(step[0], 30)}"
+    return f"{job} failed"
 
 
 def describe_needs(needs):
@@ -307,7 +302,7 @@ def main(argv=None):
         r.add_argument("--" + k, required=True)
     a = ap.parse_args(argv)
     if a.cmd == "summary":
-        print(summary(a.job, read(a.log), os.environ))
+        print(summary(a.job, read(a.log)))
     elif a.cmd == "describe-needs":
         print(describe_needs(json.load(sys.stdin)))
     elif a.cmd == "results":

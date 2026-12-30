@@ -252,3 +252,70 @@ test("a step that runs the source's browser scripts keeps the silent shell or re
   const loud = steps.filter((s) => !/quiet\.log/.test(s)).map((s) => s.split("\n")[0]);
   assert.deepEqual(loud, []);
 });
+
+const workflow = (name) => {
+  const r = spawnSync("python3", ["-I", "-c", `
+import sys, yaml, json
+print(json.dumps(yaml.safe_load(open(sys.argv[1]))))`, join(root, ".github/workflows", name)], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const uploads = (job) => job.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@")).map((s) => s.with.name);
+const sealNames = (job) => job.steps.filter((s) => /\/actions\/seal@/.test(s.uses || "")).map((s) => s.with.name);
+
+test("the supply chain, SBOM and comment steps run in the silent shell", () => {
+  const { jobs, defaults } = workflow("ci.yaml");
+  assert.equal(defaults.run.shell, "quiet {0}");
+  assert.equal(jobs["supply-chain"].steps.filter((s) => /cargo-deny-action/.test(s.uses || "")).length, 0);
+  const deny = jobs["supply-chain"].steps.filter((s) => /cargo-deny"? --manifest-path/.test(s.run || ""));
+  assert.equal(deny.length, 2);
+  const sbom = jobs.sbom.steps.find((s) => s.name === "SBOM of each binary");
+  const post = jobs["security-surface-comment"].steps.find((s) => s.name === "Comment when an edge path changed");
+  for (const s of [...deny, sbom, post]) assert.equal(s.shell, undefined, s.name);
+  assert.ok(jobs["security-surface-comment"].steps.some((s) => /\/actions\/setup-quiet@/.test(s.uses || "")));
+});
+
+test("timings, SBOMs and the surface comment leave their job sealed; only the job with no source code opens one", () => {
+  const { jobs } = workflow("ci.yaml");
+  assert.ok(!uploads(jobs["rust-build"]).includes("rust-build-timings"));
+  assert.deepEqual(uploads(jobs.sbom), []);
+  assert.deepEqual(uploads(jobs["security-surface"]), []);
+  for (const name of ["rust-build", "sbom", "security-surface"]) {
+    assert.ok(sealNames(jobs[name]).some((n) => n.endsWith("-files")), name);
+    assert.doesNotMatch(JSON.stringify(jobs[name]), /LOG_OPEN_KEY/, name);
+    const pack = jobs[name].steps.find((s) => s.id === "pack");
+    assert.match(pack.run, /::warning::the run files of this job were not kept/, name);
+  }
+  const comment = jobs["security-surface-comment"];
+  assert.match(JSON.stringify(comment), /LOG_OPEN_KEY/);
+  assert.doesNotMatch(JSON.stringify(comment), /checkout-private/);
+});
+
+test("every step that packs run files says when they are not kept", () => {
+  const packs = Object.values(workflow("ci.yaml").jobs).flatMap((j) => j.steps || []).filter((s) => s.id === "pack");
+  assert.ok(packs.length >= 6, String(packs.length));
+  for (const s of packs) assert.match(s.run, /::warning::the run files of this job were not kept/);
+});
+
+test("the sealed surface comment is opened and posted", () => {
+  const { jobs } = workflow("ci.yaml");
+  const t = tree("surface", readFileSync(pub, "utf8"));
+  const producer = join(tmp, "r-surface"), consumer = join(tmp, "r-surface-post");
+  mkdirSync(join(producer, "surface"), { recursive: true });
+  writeFileSync(join(producer, "surface/comment.md"), "<!-- security-surface-check -->\nbody\n");
+  const pack = jobs["security-surface"].steps.find((s) => s.id === "pack");
+  assert.equal(sh(pack.run, { RUNNER_TEMP: producer, GITHUB_OUTPUT: join(producer, "out") }).status, 0);
+  assert.equal(sh(stepScript("seal", "seal"), { RUNNER_TEMP: producer, GITHUB_ACTION_PATH: join(t, ".github/actions/seal"), RESULTS: "" }).status, 0);
+  cpSync(join(producer, "sealed"), join(consumer, "surface-sealed"), { recursive: true });
+  const open = jobs["security-surface-comment"].steps.find((s) => s.name === "Open the sealed comment");
+  const r = sh(open.run, { RUNNER_TEMP: consumer, LOG_OPEN_KEY: readFileSync(priv, "utf8") });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(consumer, "surface/comment.md"), "utf8"), /^<!-- security-surface-check -->\nbody/);
+});
+
+test("the image build writes no summary, record or provenance", () => {
+  const s = workflow("ci-image.yaml").jobs.ci.steps.find((x) => x.uses?.startsWith("docker/build-push-action@"));
+  assert.equal(s.env.DOCKER_BUILD_SUMMARY, "false");
+  assert.equal(s.env.DOCKER_BUILD_RECORD_UPLOAD, "false");
+  assert.equal(s.with.provenance, false);
+});
