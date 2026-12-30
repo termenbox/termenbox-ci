@@ -59,7 +59,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      # The dispatcher app, installed on this repo and the logs repo. The token is narrowed to the logs repo; nothing read from
+      # The dispatcher app, installed on the logs repo beside the repositories it already dispatches to. The token is narrowed to the logs repo; nothing read from
       # an artifact is executed, since the key itself can also write this repo.
       - name: Mint a token for the logs repo
         id: logs

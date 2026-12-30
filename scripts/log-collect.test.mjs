@@ -298,7 +298,7 @@ test("the collector follows completed runs of main, never a fork's, and keeps it
   const t = collector();
   assert.match(t, /head_repository\.full_name == github\.repository/);
   assert.match(t, /repository: termenbox\/termenbox-ci-logs/);
-  // an app of its own, installed on the logs repo only: no other app's key may be able to reach it, or it the source
+  // the dispatcher app writes the logs repo, narrowed to it; the reporter app must never, since it could then write the source
   assert.deepEqual([...t.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]).sort(), ["DISPATCHER_APP_ID", "DISPATCHER_APP_KEY", "LOG_OPEN_KEY"]);
   assert.match(t, /permissions: '\{"contents":"write"\}'/);
   for (const m of t.matchAll(/run:\s*(.*)/g)) assert.doesNotMatch(m[1], /\$\{\{/);
