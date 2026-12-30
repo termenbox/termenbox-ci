@@ -988,14 +988,6 @@ jobs:
           STATUS_ROLLUP: strict
         run: node e2e/suite.mjs server --shard ${{ matrix.shard }}/${{ strategy.job-total }} --parallel 3
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
-        with:
-          name: e2e-failure-chromium-server-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/e2e-artifacts
-          if-no-files-found: ignore
-          retention-days: 7
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1003,6 +995,21 @@ jobs:
           name: e2e-${{ strategy.job-index }}
           status: ${{ job.status }}
           results: 'true'
+
+      # The run files of a failed job leave it sealed too: a tarball takes the quiet log's place, after the log is sealed.
+      - if: failure()
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
+          rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
+          # 1: a file changed while it was read
+          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+
+      - if: failure() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: e2e-${{ strategy.job-index }}-files
 
   # The Decision view speed meter (e2e/decision-speed.mjs in the source). Not in the `ci` job's needs: it reports numbers and
   # holds no target yet.
@@ -1157,14 +1164,6 @@ jobs:
           done
           exit $fail
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
-        with:
-          name: e2e-failure-${{ matrix.engine }}-${{ strategy.job-index }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/e2e-artifacts
-          if-no-files-found: ignore
-          retention-days: 7
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1172,6 +1171,21 @@ jobs:
           name: browsers-${{ strategy.job-index }}
           status: ${{ job.status }}
           results: 'true'
+
+      # The run files of a failed job leave it sealed too: a tarball takes the quiet log's place, after the log is sealed.
+      - if: failure()
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
+          rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
+          # 1: a file changed while it was read
+          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+
+      - if: failure() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: browsers-${{ strategy.job-index }}-files
 
   # R36: the same engines against the real server binary and real tmux (attach, switch, reconnect, keys, selection, mouse
   # reporting, resize, the 720/1024 breakpoints). WebSocket only; WebRTC and the resource gates stay in the Chromium job above.
@@ -1271,14 +1285,6 @@ jobs:
           done
           exit $fail
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
-        with:
-          name: e2e-failure-real-${{ matrix.name }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/e2e-artifacts
-          if-no-files-found: ignore
-          retention-days: 7
-
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
@@ -1286,6 +1292,21 @@ jobs:
           name: browsers-real-${{ strategy.job-index }}
           status: ${{ job.status }}
           results: 'true'
+
+      # The run files of a failed job leave it sealed too: a tarball takes the quiet log's place, after the log is sealed.
+      - if: failure()
+        id: pack
+        shell: bash
+        run: |
+          [ -n "$(find "$RUNNER_TEMP/e2e-artifacts" -type f -print -quit 2>/dev/null)" ] || exit 0
+          rc=0; tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/quiet.log" e2e-artifacts >/dev/null 2>&1 || rc=$?
+          # 1: a file changed while it was read
+          [ "$rc" -gt 1 ] || echo packed=true >> "$GITHUB_OUTPUT"
+
+      - if: failure() && steps.pack.outputs.packed == 'true'
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        with:
+          name: browsers-real-${{ strategy.job-index }}-files
 
   # A reproduction, not a full run: a manual dispatch with `repeat-script` set runs that one script of the client's e2e
   # folder `repeat-count` times at once (at most 20) and reports counts only. Every other job skips such a dispatch.

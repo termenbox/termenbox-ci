@@ -94,7 +94,8 @@ function collect({ artifacts = {}, releases = [], isPrivate = true, fail = "", e
   });
   const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n").map(JSON.parse) : [];
   const assets = Object.fromEntries(readdirSync(join(dir, "assets")).map((f) => [f, readFileSync(join(dir, "assets", f), "utf8")]));
-  return { r, out: r.stdout + r.stderr, calls, assets, runner, of: (verb) => calls.filter((c) => c.args[0] === "release" && c.args[1] === verb) };
+  const bytes = (f) => readFileSync(join(dir, "assets", f));
+  return { r, out: r.stdout + r.stderr, calls, assets, bytes, runner, of: (verb) => calls.filter((c) => c.args[0] === "release" && c.args[1] === verb) };
 }
 
 test("each sealed log becomes a scrubbed <job>.log in the release of the run", () => {
@@ -238,6 +239,82 @@ test("releases published more than 14 days ago are deleted, also on a run with n
   assert.deepEqual(got.of("delete").map((c) => c.args[2]), ["run-1", "run-3"]);
   for (const c of got.of("delete")) assert.ok(c.args.includes("--cleanup-tag") && c.args.includes("--yes"));
   assert.equal(got.of("create").length, 0, "no release without a log");
+});
+
+// Bytes that are not text and hold strings the scrubber would replace.
+const BINARY = Buffer.concat([Buffer.from([0x1f, 0x8b, 0, 0xff, 0xfe]), Buffer.from("logs-token-value\n"), Buffer.alloc(300, 0xc3)]);
+
+test("sealed run files are attached as they are, beside the log", () => {
+  const got = collect({ artifacts: { "a-0-log-sealed": sealed("log\n"), "a-0-files-log-sealed": sealed(BINARY) } });
+  assert.equal(got.r.status, 0, got.out);
+  assert.deepEqual(Object.keys(got.assets).sort(), ["a-0-files.tar.gz", "a-0.log"]);
+  assert.ok(got.bytes("a-0-files.tar.gz").equals(BINARY), "not scrubbed, not decoded");
+});
+
+test("run files over the size limit are left out whole, not cut; the log is kept", () => {
+  const got = collect({
+    artifacts: { "a-log-sealed": sealed("log\n"), "a-files-log-sealed": sealed(BINARY) },
+    env: { MAX_FILES_BYTES: "100" },
+  });
+  assert.equal(got.r.status, 1);
+  assert.deepEqual(Object.keys(got.assets), ["a.log"]);
+  assert.match(got.out, /1 artifact\(s\) could not be read or kept/);
+});
+
+// The steps of each job of ci.yaml that writes browser run files.
+const browserJobs = () => {
+  const r = ok("python3", ["-I", "-c", `
+import json, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+print(json.dumps({n: j["steps"] for n, j in jobs.items() if "/e2e-artifacts" in json.dumps(j)}))`, join(root, ".github/workflows/ci.yaml")]);
+  return Object.entries(JSON.parse(r.stdout));
+};
+
+test("browser run files leave a job only sealed", () => {
+  const jobs = browserJobs();
+  assert.equal(jobs.length, 3, "the jobs with browser run files");
+  for (const [name, steps] of jobs) {
+    const plain = steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@") && /e2e-artifacts/.test(s.with.path));
+    assert.deepEqual(plain, [], `${name} uploads the folder as it is`);
+    const seals = steps.flatMap((s, i) => (/\/actions\/seal@/.test(s.uses ?? "") ? [i] : []));
+    const pack = steps.findIndex((s) => s.id === "pack");
+    assert.equal(seals.length, 2, `${name}: one seal for the log, one for the files`);
+    assert.ok(seals[0] < pack && pack < seals[1], `${name}: the files are packed after the log is sealed`);
+    assert.equal(steps[pack].if, "failure()");
+    assert.equal(steps[pack].shell, "bash", "not the quiet shell, which writes to the file being packed");
+    assert.equal(steps[seals[1]].if, "failure() && steps.pack.outputs.packed == 'true'");
+    assert.match(steps[seals[1]].with.name, /-files$/);
+  }
+});
+
+test("the pack step's tarball, sealed by the seal script, reaches the release unchanged and says nothing", () => {
+  for (const [name, steps] of browserJobs()) {
+    const runner = join(tmp, "pack-" + name), out = join(runner, "output");
+    mkdirSync(join(runner, "e2e-artifacts/suite"), { recursive: true });
+    const pack = () => {
+      writeFileSync(out, "");
+      return ok("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", steps.find((s) => s.id === "pack").run], { env: { PATH: process.env.PATH, RUNNER_TEMP: runner, GITHUB_OUTPUT: out } });
+    };
+    const empty = pack();
+    assert.equal(readFileSync(out, "utf8"), "", "folders with no file in them are not packed");
+    writeFileSync(join(runner, "e2e-artifacts/suite/page.txt"), "page text\n");
+    const full = pack();
+    assert.equal(readFileSync(out, "utf8"), "packed=true\n");
+    assert.equal(empty.stdout + empty.stderr + full.stdout + full.stderr, "");
+    const tarball = readFileSync(join(runner, "quiet.log"));
+    // the real seal script, with the test key in the place of the checked-in one
+    const tree = join(runner, "tree");
+    mkdirSync(join(tree, "actions/seal"), { recursive: true });
+    mkdirSync(join(tree, "keys"));
+    writeFileSync(join(tree, "actions/seal/seal.sh"), readFileSync(join(root, ".github/actions/seal/seal.sh")));
+    writeFileSync(join(tree, "keys/log-seal.pub.pem"), readFileSync(pub));
+    const dir = join(runner, "sealed");
+    ok("bash", [join(tree, "actions/seal/seal.sh"), dir], { env: { PATH: process.env.PATH, RUNNER_TEMP: runner } });
+    const got = collect({ artifacts: { "e-0-files-log-sealed": { "key.enc": join(dir, "key.enc"), "quiet.log.enc": join(dir, "quiet.log.enc") } } });
+    assert.equal(got.r.status, 0, got.out);
+    assert.ok(got.bytes("e-0-files.tar.gz").equals(tarball));
+    assert.match(ok("tar", ["-tzf", "-"], { input: tarball }).stdout, /^e2e-artifacts\/suite\/page\.txt$/m);
+  }
 });
 
 // The workflow's list against the workflow files.
