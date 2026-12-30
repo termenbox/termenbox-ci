@@ -61,7 +61,7 @@ jobs:
           GH_TOKEN: ${{ steps.reviews.outputs.token }}
         run: |
           node harness/review/report.mjs --save-reads "$RUNNER_TEMP/reads.json"
-          bash harness/review/hand.sh seal "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed"
+          bash harness/review/hand.sh seal "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed" digest
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -118,7 +118,7 @@ jobs:
         run: |
           git -c credential.helper= fetch -q --tags "https://x-access-token:${TOKEN}@github.com/termenbox/termenbox-source.git" >/dev/null 2>&1 || { echo "tag fetch failed"; exit 1; }
 
-      # sealed by the job above; absent on a daily run or when that job failed, and the weekly report then says not read
+      # sealed by the job above to a pair of its own; absent on a daily run or when that job failed, and the weekly report then says not read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.review-lines.result == 'success'
         continue-on-error: true
@@ -136,10 +136,10 @@ jobs:
       - name: Open the reads of the review repo
         continue-on-error: true
         env:
-          LOG_OPEN_KEY: ${{ secrets.LOG_OPEN_KEY }}
+          DIGEST_OPEN_KEY: ${{ secrets.DIGEST_OPEN_KEY }}
         run: |
           [ -f "$RUNNER_TEMP/sealed/reads.json.enc" ] || exit 0
-          bash harness/review/hand.sh open "$RUNNER_TEMP/sealed" reads.json "$RUNNER_TEMP/reads.json" || rm -f "$RUNNER_TEMP/reads.json"
+          bash harness/review/hand.sh open "$RUNNER_TEMP/sealed" reads.json "$RUNNER_TEMP/reads.json" digest || rm -f "$RUNNER_TEMP/reads.json"
           rm -rf "$RUNNER_TEMP/sealed"
 
       # no secret in this step: it runs scripts of the source repo, to tell which passed changes were later re-fixed

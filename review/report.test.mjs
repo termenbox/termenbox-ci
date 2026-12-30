@@ -123,7 +123,7 @@ function keyJobFaults(text) {
   if (/repository: (?!termenbox\/termenbox-security\n)|\n +ref:/.test(job)) faults.push('checkout');
   const allowed = [
     'node harness/review/report.mjs --save-reads "$RUNNER_TEMP/reads.json"',
-    'bash harness/review/hand.sh seal "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed"',
+    'bash harness/review/hand.sh seal "$RUNNER_TEMP/reads.json" "$RUNNER_TEMP/sealed" digest',
   ];
   if (runs.join('\n') !== allowed.join('\n')) faults.push('run');
   return faults;
@@ -138,9 +138,9 @@ test('the digest job that holds the review repo key runs only this repo, step by
   assert.deepEqual(broken('          path: harness\n', '          path: harness\n          repository: termenbox/termenbox-source\n'), ['checkout']);
   assert.deepEqual(broken(at, `      - run: git clone x source && node source/scripts/x.mjs\n${at}`), ['run']);
   assert.deepEqual(broken(at, `      - uses: ./source/action\n${at}`), ['uses']);
-  assert.deepEqual(broken('"$RUNNER_TEMP/sealed"\n', '"$RUNNER_TEMP/sealed"\n          git clone x source\n'), ['run']);
+  assert.deepEqual(broken('"$RUNNER_TEMP/sealed" digest\n', '"$RUNNER_TEMP/sealed" digest\n          git clone x source\n'), ['run']);
   assert.deepEqual(broken('reads.json"\n', 'reads.json" --source source\n'), ['run']);
-  assert.deepEqual(broken('"$RUNNER_TEMP/sealed"\n', '"$RUNNER_TEMP/sealed"\n\n          git clone x source\n'), ['run']);
+  assert.deepEqual(broken('"$RUNNER_TEMP/sealed" digest\n', '"$RUNNER_TEMP/sealed" digest\n\n          git clone x source\n'), ['run']);
 });
 
 // Every step of the digest job in order, with the secrets it is handed: source scripts run from "Write the lines" on.
@@ -164,7 +164,7 @@ test('the digest job computes the lines with no review repo key, and no step gai
     'Fetch the release tags (the checkout takes none)',
     'checkout',
     'download-artifact',
-    'Open the reads of the review repo LOG_OPEN_KEY',
+    'Open the reads of the review repo DIGEST_OPEN_KEY',
     'Write the lines about the reviewer',
     'Remove the reads of the review repo',
     'Read the digest numbers',
@@ -174,9 +174,11 @@ test('the digest job computes the lines with no review repo key, and no step gai
     `finish ${reporter} TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID`,
   ]);
   const job = text.slice(text.indexOf('\n  digest:'));
+  // the digest job runs source scripts: the key that opens the sealed logs stays out of it
+  assert.doesNotMatch(job, /LOG_OPEN_KEY/);
   assert.doesNotMatch(job, /environment:|^ {4}env:/m);
   assert.match(job, /name: Remove the reads of the review repo\n {8}if: always\(\)\n {8}run: rm -rf "\$RUNNER_TEMP\/reads\.json" "\$RUNNER_TEMP\/sealed"\n/);
-  assert.match(job, /reads\.json "\$RUNNER_TEMP\/reads\.json" \|\| rm -f "\$RUNNER_TEMP\/reads\.json"\n {10}rm -rf "\$RUNNER_TEMP\/sealed"\n/);
+  assert.match(job, /reads\.json "\$RUNNER_TEMP\/reads\.json" digest \|\| rm -f "\$RUNNER_TEMP\/reads\.json"\n {10}rm -rf "\$RUNNER_TEMP\/sealed"\n/);
 });
 
 test('without a source checkout the report never looks for outcomes', () => {

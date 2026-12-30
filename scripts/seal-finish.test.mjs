@@ -554,11 +554,13 @@ test("the closing step of these jobs gets no secret beyond the job's own environ
   }
 });
 
+const holdersOf = (secret) => Object.entries(allDocs()).flatMap(([file, d]) => Object.entries(d.jobs || {})
+  .filter(([, j]) => secretNames(j).includes(secret)).map(([job]) => `${file} :: ${job}`)).sort();
+
 test("the private half of the seal is named only by these jobs", () => {
-  const holders = Object.entries(allDocs()).flatMap(([file, d]) => Object.entries(d.jobs || {})
-    .filter(([, j]) => secretNames(j).includes("LOG_OPEN_KEY")).map(([job]) => `${file} :: ${job}`));
-  assert.deepEqual(holders.sort(), ["ci :: ci", "ci :: security-surface-comment", "dev-digest :: digest",
+  assert.deepEqual(holdersOf("LOG_OPEN_KEY"), ["ci :: ci", "ci :: security-surface-comment",
     "log-collect :: collect", "pr-review :: post", "pr-review :: review", "security-sweep :: report"]);
+  assert.deepEqual(holdersOf("DIGEST_OPEN_KEY"), ["dev-digest :: digest"]);
 });
 
 test("the sweep report opens the sealed summaries without unpacking them, and fails when it cannot", () => {
