@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -56,7 +56,7 @@ jobs:
 
       - name: Token to read the review repo
         id: reviews
-        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -85,7 +85,7 @@ jobs:
           if-no-files-found: ignore
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           name: review-open
           status: ${{ job.status }}
@@ -104,7 +104,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -121,7 +121,7 @@ jobs:
 
       - name: Token to read the pull request
         id: pulls
-        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.REVIEW_APP_ID }}
           app-key: ${{ secrets.REVIEW_APP_KEY }}
@@ -144,7 +144,7 @@ jobs:
           # for a merged pull request the merge commit is fetched: the change is read against its first parent
           jq -r '"head=\(.head.sha)\nbase=\(if .merged then .merge_commit_sha else .base.sha end)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           sha: ${{ steps.pr.outputs.head }}
           base: ${{ steps.pr.outputs.base }}
@@ -211,7 +211,7 @@ jobs:
           if-no-files-found: ignore
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           name: review
           status: ${{ job.status }}
@@ -230,7 +230,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -263,7 +263,7 @@ jobs:
           f="$RUNNER_TEMP/review/finder.json"
           jq -r 'select((.head + .base) | test("^[0-9a-f]{80}$")) | "head=\(.head)\nbase=\(.base)"' "$f" >> "$GITHUB_OUTPUT" || echo "no commits to check out"
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@317293bceadd62c36a7a28239fe2229c509b977d
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         if: always() && steps.records.outputs.head != ''
         # without the source the findings are still routed
         continue-on-error: true
@@ -278,7 +278,7 @@ jobs:
       - name: Token for the review repo
         id: reviews
         if: always()
-        uses: termenbox/termenbox-ci/.github/actions/app-token@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -303,7 +303,7 @@ jobs:
           REVIEW_OUT="$RUNNER_TEMP/review" node harness/review/records.mjs
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@317293bceadd62c36a7a28239fe2229c509b977d
+        uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           name: review-post
           status: ${{ job.status }}

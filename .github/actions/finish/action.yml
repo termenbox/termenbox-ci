@@ -1,14 +1,14 @@
 name: Finish a silent job
-description: Encrypts the job's quiet log and uploads it, so a failure is readable by the owner only. On a failure it also names the failure and, when log-token is set, posts the scrubbed log tail to the private source repo.
+description: Scrubs the job's quiet log, seals it with the PUBLIC key checked into this repo (as the seal action does) and uploads it. On a failure it also names the failure and, when log-token is set, posts the scrubbed log tail to the private source repo.
 inputs:
-  key: { description: Log passphrase, required: true }
+  key: { description: Unused. Kept so that callers which pass it still work, required: false }
   name: { description: Artifact name stem, required: true }
   status: { description: "The calling job's status (job.status). Only `failure` starts the failure report.", default: '' }
   log-token: { description: "Fine-grained token with Issues write on the source repo only (secret LOG_TOKEN). Empty: nothing is posted.", default: '' }
   app-id: { description: "The reporter app's id (secret REPORTER_APP_ID): an issues-write token of one hour is minted for the source in place of log-token", default: '' }
   app-key: { description: "The reporter app's private key (secret REPORTER_APP_KEY)", default: '' }
   secrets: { description: "Secret values of the calling job (toJSON(secrets), or one value per line for a release or deploy job): every one is scrubbed from what is posted.", default: '' }
-  results: { description: "'true' on a job that runs tests: the per-test results are written to a second encrypted artifact, and a scrubbed list of the names is posted to the private source repo (with an app id or log token).", default: '' }
+  results: { description: "'true' on a job that runs tests: a scrubbed list of the per-test names is posted to the private source repo (with an app id or log token), and the sealed artifact carries a `results` marker.", default: '' }
   open-key: { description: "The private half of the log seal (secret LOG_OPEN_KEY), only for the aggregating job: it opens the sealed logs of the failed jobs, which hold no secret, to post their scrubbed tails. Empty: nothing is opened.", default: '' }
   needs: { description: "toJSON(needs), for the aggregating `ci` job: its summary then lists the failed jobs and nothing is posted.", default: '' }
 outputs:
@@ -26,7 +26,6 @@ runs:
         JOB: ${{ github.job }}
         NEEDS: ${{ inputs.needs }}
         SCRUB_SECRETS: ${{ inputs.secrets }}
-        LOG_KEY: ${{ inputs.key }}
       run: |
         f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || : > "$f"
         py="$GITHUB_ACTION_PATH/../../../scripts/ci_failure.py"
@@ -41,18 +40,15 @@ runs:
       shell: bash
       env:
         SCRUB_SECRETS: ${{ inputs.secrets }}
-        LOG_KEY: ${{ inputs.key }}
         JOB: ${{ github.job }}
         SHA: ${{ github.event.client_payload.sha || github.sha }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
-        # Per-test results of the job: a scrubbed JSON kept only encrypted, and a short comment body for the post step.
+        # Per-test results of the job: a short comment body for the post step. The JSON the script also writes is dropped.
         f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || exit 0
         py="$GITHUB_ACTION_PATH/../../../scripts/ci_failure.py"
         rm -f "$RUNNER_TEMP/results-comment.md" "$RUNNER_TEMP/results.json"
         python3 "$py" results --sha "$SHA" --job "$JOB" --run-url "$RUN_URL" --log "$f" --out "$RUNNER_TEMP/results-comment.md" --json "$RUNNER_TEMP/results.json" 2>/dev/null || { rm -f "$RUNNER_TEMP/results-comment.md" "$RUNNER_TEMP/results.json"; exit 0; }
-        [ -f "$RUNNER_TEMP/results.json" ] || exit 0
-        openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$RUNNER_TEMP/results.json" -out "$RUNNER_TEMP/results.json.enc" 2>/dev/null || rm -f "$RUNNER_TEMP/results-comment.md"
         rm -f "$RUNNER_TEMP/results.json"
         exit 0
     - id: post
@@ -65,7 +61,6 @@ runs:
         APP_KEY: ${{ inputs.app-key }}
         GH_REPO: termenbox/termenbox-source
         SCRUB_SECRETS: ${{ inputs.secrets }}
-        LOG_KEY: ${{ inputs.key }}
         JOB: ${{ github.job }}
         STATUS: ${{ inputs.status }}
         SHA: ${{ github.event.client_payload.sha || github.sha }}
@@ -133,7 +128,6 @@ runs:
         GH_REPO: termenbox/termenbox-source
         SCRUB_SECRETS: ${{ inputs.secrets }}
         OPEN_KEY: ${{ inputs.open-key }}
-        LOG_KEY: ${{ inputs.key }}
         NEEDS: ${{ inputs.needs }}
         SHA: ${{ github.event.client_payload.sha || github.sha }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -148,7 +142,8 @@ runs:
         fi
         n="$(gh issue list --label ci-failure --state open --search '"CI failures" in:title' --json number,title --jq '[.[] | select(.title == "CI failures")][0].number // empty' 2>/dev/null)" || n=""
         for s in "$d"/*-log-sealed; do
-          [ -f "$s/key.enc" ] || continue
+          # A finish job posted its own comments: its artifact carries `own-report` and is not opened again here.
+          [ -f "$s/key.enc" ] && [ ! -f "$s/own-report" ] || continue
           stem="$(basename "$s" -log-sealed)"; job="$(printf '%s' "$stem" | sed -E 's/-[0-9]+$//')"
           result="$(printf '%s' "$NEEDS" | JOB="$job" python3 -c 'import json,os,sys; print(json.load(sys.stdin).get(os.environ["JOB"],{}).get("result",""))' 2>/dev/null)" || result=""
           # A failed job gets its failure comment; a job that ran tests (the seal's `results` marker) gets its results comment on
@@ -162,10 +157,7 @@ runs:
           rm -f "$body" "$rbody" "$rjson"
           case "$want" in *fail*) python3 "$py" comment --sha "$SHA" --job "$job" --run-url "$RUN_URL" --log "$log" --out "$body" 2>/dev/null || rm -f "$body" ;; esac
           case "$want" in *results*)
-            if python3 "$py" results --sha "$SHA" --job "$job" --run-url "$RUN_URL" --log "$log" --out "$rbody" --json "$rjson" 2>/dev/null && [ -f "$rjson" ] && [ -n "$LOG_KEY" ]; then
-              mkdir -p "$RUNNER_TEMP/results-out"
-              openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$rjson" -out "$RUNNER_TEMP/results-out/$stem.json.enc" 2>/dev/null || rm -f "$rbody"
-            else rm -f "$rbody"; fi ;;
+            python3 "$py" results --sha "$SHA" --job "$job" --run-url "$RUN_URL" --log "$log" --out "$rbody" --json "$rjson" 2>/dev/null && [ -f "$rjson" ] || rm -f "$rbody" ;;
           esac
           if [ -s "$body" ] || [ -s "$rbody" ]; then
             if [ -z "$n" ]; then
@@ -179,30 +171,25 @@ runs:
         done
         rm -f "$priv"
         exit 0
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-      if: ${{ steps.sealed-download.outcome == 'success' }}
-      with:
-        name: ${{ inputs.name }}-results-encrypted
-        path: ${{ runner.temp }}/results-out
-        retention-days: 7
-        if-no-files-found: ignore
-    - shell: bash
+    # The log leaves the job sealed, as the seal action does it, and scrubbed first. A log that cannot be scrubbed is dropped.
+    - id: seal
+      shell: bash
       env:
-        LOG_KEY: ${{ inputs.key }}
+        SCRUB_SECRETS: ${{ inputs.secrets }}
+        RESULTS: ${{ inputs.results == 'true' && inputs.needs == '' }}
       run: |
         f="$RUNNER_TEMP/quiet.log"; [ -f "$f" ] || : > "$f"
-        openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:LOG_KEY -in "$f" -out "$RUNNER_TEMP/quiet.log.enc" 2>/dev/null
-        rm -f "$f"
+        python3 -I -c 'import os, sys
+        sys.path.insert(0, sys.argv[1])
+        import ci_failure as c
+        text = c.scrub(c.read(sys.argv[2]), os.environ)
+        open(sys.argv[2], "w", encoding="utf-8").write(text)' "$GITHUB_ACTION_PATH/../../../scripts" "$f" 2>/dev/null || echo "the log could not be scrubbed and was dropped" > "$f"
+        d="$RUNNER_TEMP/sealed-own"
+        bash "$GITHUB_ACTION_PATH/../seal/seal.sh" "$d"
+        if [ -f "$d/key.enc" ]; then : > "$d/own-report"; fi
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
-        name: ${{ inputs.name }}-log-encrypted
-        path: ${{ runner.temp }}/quiet.log.enc
-        retention-days: 7
-        if-no-files-found: ignore
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-      if: ${{ inputs.results == 'true' && inputs.needs == '' }}
-      with:
-        name: ${{ inputs.name }}-results-encrypted
-        path: ${{ runner.temp }}/results.json.enc
+        name: ${{ inputs.name }}-log-sealed
+        path: ${{ runner.temp }}/sealed-own
         retention-days: 7
         if-no-files-found: ignore
