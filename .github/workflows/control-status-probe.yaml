@@ -75,12 +75,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - if: failure() || (always() && github.event_name == 'workflow_dispatch')
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           name: control-status-probe
           status: ${{ job.status }}
-          secrets: |-
-            ${{ secrets.REPORTER_APP_KEY }}
   publish:
     name: Publish the history as the status branch
     needs: probe

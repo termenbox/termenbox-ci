@@ -155,12 +155,8 @@ jobs:
         with:
           name: deploy-honeycomb-apply
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.HONEYCOMB_CONFIG_API_KEY }}
             ${{ secrets.HONEYCOMB_ALERT_EMAIL }}
-            ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
             ${{ secrets.R2_ACCESS_KEY_ID }}
             ${{ secrets.R2_SECRET_ACCESS_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}

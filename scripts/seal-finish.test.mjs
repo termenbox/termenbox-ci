@@ -4,9 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, cpSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, cpSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 const root = new URL("..", import.meta.url).pathname;
 const stepScript = (action, id) => {
@@ -337,7 +338,7 @@ const LOUD = {
     "coverage :: coverage :: Passing-test list (vitest packages)",
     "tenon-parity :: parity :: Run the suite (output withheld except the counts and the failing case names)",
   ],
-  "open for the owner": [
+  "read by the approver": [
     "deploy-honeycomb :: plan :: Credentials are set", "deploy-honeycomb :: plan :: Thresholds agree with the board",
     "deploy-honeycomb :: plan :: Terraform init", "deploy-honeycomb :: plan :: Terraform plan",
   ],
@@ -393,26 +394,30 @@ const USES = {
     "./.github/actions/build-client", "./.github/actions/deploy-pages", "./.github/actions/pnpm-restore", "./.github/actions/tenon-wasm",
   ],
   "quiet by the inputs another test pins": ["docker/build-push-action"],
+  "a workflow of this repo, whose steps this guard reads": ["./.github/workflows/deploy-pages.yaml", "./.github/workflows/release-build.yaml"],
   "open until confirmed on a real run": ["Swatinem/rust-cache"],
 };
 
 // { loud: keys of the loud steps, uses: actions from outside this repo } of { file stem or action name: parsed YAML }
 function publicOutput(docs) {
-  const loud = [], uses = new Set();
+  const loud = [], uses = new Set(), pins = {};
   for (const [file, d] of Object.entries(docs)) {
     const jobs = d.jobs || { composite: { steps: d.runs?.steps || [] } };
     for (const [job, j] of Object.entries(jobs)) {
+      if (j.uses && !j.uses.startsWith("termenbox/termenbox-ci/")) uses.add(j.uses.split("@")[0]);
       for (const s of j.steps || []) {
         if (s.uses && !s.uses.startsWith("termenbox/termenbox-ci/")) uses.add(s.uses.split("@")[0]);
         if (s.run === undefined) continue;
         const shell = s.shell || j.defaults?.run?.shell || d.defaults?.run?.shell || "";
         if (shell === "quiet {0}") continue;
         const first = s.run.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) || "";
-        loud.push(`${file} :: ${job} :: ${s.name || s.id || first.slice(0, 40).trim()}`);
+        const key = `${file} :: ${job} :: ${s.name || s.id || first.slice(0, 40).trim()}`;
+        loud.push(key);
+        pins[key] = createHash("sha256").update(`${shell}\n${s.run}`).digest("hex").slice(0, 16);
       }
     }
   }
-  return { loud, uses: [...uses] };
+  return { loud, uses: [...uses], pins };
 }
 const allDocs = () => {
   const r = spawnSync("python3", ["-I", "-c", `
@@ -438,6 +443,13 @@ test("every loud step of a workflow or action is named with a reason", () => {
   assert.deepEqual(loud.filter((k, i) => loud.indexOf(k) !== i), [], "two loud steps share a key: give one its own name");
 });
 
+// A name alone would let a listed step change what it prints, so each body is pinned too. After reading a changed step,
+// put its new hash in fixtures/loud-steps.json (the failure shows it).
+test("no named loud step changed since it was read", () => {
+  const pinned = JSON.parse(readFileSync(join(root, "scripts/fixtures/loud-steps.json"), "utf8"));
+  assert.deepEqual(publicOutput(allDocs()).pins, pinned);
+});
+
 test("every action from outside this repo is named with a reason", () => {
   const { uses } = publicOutput(allDocs());
   assert.deepEqual(unlisted(uses, USES), []);
@@ -450,11 +462,12 @@ test("the guard sees a new loud step however it is written", () => {
     a: { ...quiet, jobs: { j: { steps: [{ shell: "bash", run: "node e2e/x.mjs >> quiet.log; cat quiet.log" }, { name: "silent", run: "make" }] } } },
     b: { jobs: { j: { steps: [{ name: "no default", run: "make" }, { uses: "some/action@abc" }] } } },
     c: { jobs: { j: { ...quiet, steps: [{ name: "job default", run: "make" }] } } },
+    e: { jobs: { j: { uses: "other/repo/.github/workflows/w.yaml@abc" } } },
     d: { runs: { steps: [{ name: "composite", shell: "sh", run: "make" }] } },
   });
   assert.deepEqual(found.loud, ["a :: j :: node e2e/x.mjs >> quiet.log; cat quiet.l", "b :: j :: no default", "d :: composite :: composite"]);
   assert.deepEqual(unlisted(found.loud, LOUD), found.loud);
-  assert.deepEqual(unlisted(found.uses, USES), ["some/action"]);
+  assert.deepEqual(unlisted(found.uses, USES), ["some/action", "other/repo/.github/workflows/w.yaml"]);
 });
 
 const workflow = (name) => {
@@ -522,4 +535,101 @@ test("the image build writes no summary, record or provenance", () => {
   assert.equal(s.env.DOCKER_BUILD_SUMMARY, "false");
   assert.equal(s.env.DOCKER_BUILD_RECORD_UPLOAD, "false");
   assert.equal(s.with.provenance, false);
+});
+
+const stepsOf = (file, job) => workflow(file).jobs[job].steps;
+const secretNames = (x) => [...JSON.stringify(x ?? {}).matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]);
+
+// A later step's environment can be read by source code that ran earlier in the job, so these jobs hand their last step
+// nothing that code did not already have.
+test("the closing step of these jobs gets no secret beyond the job's own environment", () => {
+  for (const [file, job] of [["control-status-probe.yaml", "probe"], ["telemetry-canary.yaml", "canary"], ["deploy-control.yaml", "deploy"],
+    ["deploy-control-staging.yaml", "deploy"], ["deploy-telemetry-receiver.yaml", "terraform"], ["deploy-honeycomb.yaml", "apply"]]) {
+    const j = workflow(file).jobs[job];
+    const last = j.steps.filter((s) => /\/actions\/(seal|finish)@/.test(s.uses || ""));
+    assert.equal(last.length, 1, file);
+    for (const k of ["app-id", "app-key", "log-token", "open-key"]) assert.equal(last[0].with[k], undefined, `${file} ${k}`);
+    const allowed = secretNames(j.env);
+    assert.deepEqual(secretNames(last[0]).filter((n) => !allowed.includes(n)), [], file);
+  }
+});
+
+test("the private half of the seal is named only by these jobs", () => {
+  const holders = Object.entries(allDocs()).flatMap(([file, d]) => Object.entries(d.jobs || {})
+    .filter(([, j]) => secretNames(j).includes("LOG_OPEN_KEY")).map(([job]) => `${file} :: ${job}`));
+  assert.deepEqual(holders.sort(), ["ci :: ci", "ci :: security-surface-comment", "dev-digest :: digest",
+    "log-collect :: collect", "pr-review :: post", "pr-review :: review", "security-sweep :: report"]);
+});
+
+test("the sweep report opens the sealed summaries without unpacking them, and fails when it cannot", () => {
+  const t = tree("sweep", readFileSync(pub, "utf8"));
+  cpSync(join(root, "review/hand.sh"), join(mkdirSync(join(t, "review"), { recursive: true }) && join(t, "review"), "hand.sh"));
+  const packed = (dir) => spawnSync("bash", ["-c", `tar -C "$1" -cz . | base64 -w0`, "x", dir], { encoding: "utf8" }).stdout;
+  const sealedValue = (name, text) => {
+    const d = join(tmp, "hand-" + name);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, name), text);
+    assert.equal(sh(`bash review/hand.sh seal "${join(d, name)}" "${join(d, "out")}"`, {}, t).status, 0);
+    return packed(join(d, "out"));
+  };
+  const bin = join(tmp, "bin-sweep");
+  mkdirSync(bin, { recursive: true });
+  const run = stepsOf("security-sweep.yaml", "report").find((s) => s.name === "Post the counts and the failing names").run;
+  const report = (tag, sweep, tools, key = priv) => {
+    const runner = join(tmp, "r-sweep-" + tag), posted = join(tmp, "posted-sweep-" + tag);
+    mkdirSync(runner, { recursive: true });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in\n "issue list") echo 5 ;;\n "issue comment") while [ $# -gt 0 ]; do [ "$1" = -F ] && cat "$2" > "${posted}"; shift; done ;;\nesac\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const r = sh(run, { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runner, SEALED_SWEEP: sweep, SEALED_TOOLS: tools,
+      LOG_OPEN_KEY: key ? readFileSync(key, "utf8") : "", VERSIONS: "", RUN_URL: "u", REVIEW_REPO: "x/y" }, t);
+    return { status: r.status, body: readFileSync(posted, "utf8"), runner };
+  };
+  const a = sealedValue("sweep-summary.txt", "sweep: 3 passed, 0 failed\n"), b = sealedValue("tools-summary.txt", "sweep: 4 passed, 0 failed\n");
+  const good = report("good", a, b);
+  assert.equal(good.status, 0);
+  assert.match(good.body, /3 passed[\s\S]*4 passed/);
+  const none = report("none", "", b);
+  assert.equal(none.status, 0);
+  assert.match(none.body, /did not finish/);
+  for (const [tag, key] of [["nokey", ""], ["garbled", priv]]) {
+    const r = report(tag, tag === "garbled" ? Buffer.from("not a tarball").toString("base64") : a, b, key);
+    assert.notEqual(r.status, 0, tag);
+    assert.match(r.body, /could not be opened/, tag);
+    assert.doesNotMatch(r.body, /did not finish/, tag);
+  }
+  // a link in the handed-over tarball is never created on disk
+  const evil = join(tmp, "evil");
+  mkdirSync(evil, { recursive: true });
+  symlinkSync(join(t, "review/hand.sh"), join(evil, "sweep-summary.txt.enc"));
+  writeFileSync(join(evil, "extra"), "x");
+  const r = report("evil", packed(evil), b);
+  assert.notEqual(r.status, 0);
+  const left = spawnSync("find", [r.runner, "-type", "l", "-o", "-name", "extra"], { encoding: "utf8" }).stdout;
+  assert.equal(left, "");
+});
+
+test("the probe's public rows carry no screen or error text", () => {
+  const run = stepsOf("tenon-browser-bench.yaml", "bench").find((s) => s.id === "bench").run;
+  const line = run.split("\n").find((l) => l.includes("tee -a ../../../rows.txt"));
+  const cut = /sed -E ("[^"]*")/.exec(line)[1];
+  const rows = 'row build=x run=1 rx=2 miss_rows=["$ cat error=here","secret ] line"]\nrow build=x run=1 error=boom at a/b\n';
+  const r = spawnSync("bash", ["-c", `i=3; sed -E ${cut}`], { input: rows, encoding: "utf8" });
+  assert.equal(r.stdout, "row build=x run=3 rx=2 miss_rows=1\nrow build=x run=3 error=1\n");
+});
+
+test("the videos job fails when the sealed file is missing", () => {
+  const steps = stepsOf("dialog-videos.yaml", "render");
+  const seal = steps.findIndex((s) => s.with?.name === "dialog-videos-files");
+  const check = steps[seal + 1];
+  assert.ok(check?.run, "a step after the seal");
+  const runner = join(tmp, "r-videos");
+  mkdirSync(join(runner, "sealed"), { recursive: true });
+  assert.notEqual(sh(check.run, { RUNNER_TEMP: runner }).status, 0);
+  writeFileSync(join(runner, "sealed/quiet.log.enc"), "x");
+  assert.equal(sh(check.run, { RUNNER_TEMP: runner }).status, 0);
+});
+
+test("the weekly docs job scrubs the publisher key", () => {
+  const finish = stepsOf("docs-weekly.yaml", "weekly").find((s) => /\/actions\/finish@/.test(s.uses || ""));
+  assert.match(finish.with.secrets, /secrets\.PUBLISHER_APP_KEY/);
 });

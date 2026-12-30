@@ -103,9 +103,6 @@ jobs:
         with:
           name: deploy-control-staging
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.STAGING_CLOUDFLARE_API_TOKEN }}
             ${{ secrets.STAGING_CLOUDFLARE_ACCOUNT_ID }}
-            ${{ secrets.REPORTER_APP_KEY }}

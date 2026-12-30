@@ -101,9 +101,6 @@ jobs:
         with:
           name: deploy-control
           status: ${{ job.status }}
-          app-id: ${{ secrets.REPORTER_APP_ID }}
-          app-key: ${{ secrets.REPORTER_APP_KEY }}
           secrets: |-
             ${{ secrets.CLOUDFLARE_API_TOKEN }}
             ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-            ${{ secrets.REPORTER_APP_KEY }}

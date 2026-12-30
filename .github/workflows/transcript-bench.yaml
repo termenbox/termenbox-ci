@@ -3,10 +3,9 @@ name: Transcript bench
 # A one-shot harness for a transcript-reading benchmark: it builds the
 # server with symbols and frame pointers, starts it isolated over a tmux server holding N replay panes, writes N
 # transcripts of a few MB, and drives K of them with appended lines and hook lines at two rates. It prints the server's
-# scan-meter deltas per transcript consumer (opens, bytes read, bytes scanned, lines parsed per hook), the CPU split
-# of the run and, when perf can be installed, the top symbols and source lines. Every build output goes to a file that is
-# uploaded encrypted. The data is synthetic. Never add a pull_request trigger: a fork PR could change this file and print
-# the checkout.
+# scan-meter deltas per transcript consumer (opens, bytes read, bytes scanned, lines parsed per hook) and the CPU split
+# of the run. Build output and, when perf can be installed, the top symbols and source lines go to the sealed log. The
+# data is synthetic. Never add a pull_request trigger: a fork PR could change this file and print the checkout.
 on:
   workflow_dispatch:
     inputs:

@@ -94,3 +94,5 @@ jobs:
       - uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           name: dialog-videos-files
+      - name: The videos are kept
+        run: test -f "$RUNNER_TEMP/sealed/quiet.log.enc"

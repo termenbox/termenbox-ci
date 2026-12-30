@@ -135,9 +135,9 @@ jobs:
                 TENON_ECHO_PROBE=1 ECHO_VARIANT="$VARIANT" ECHO_RUNS=1 ECHO_PAGES="$PAGES" TERMENBOX_BIN="$PWD/../../target/release/termenbox-server" \
                   node e2e/tenon/parity.mjs --build "$b" --only "echo probe" > ../../../one.out 2>> ../../../bench.err || rc=1
               fi
-              # an error's text stays in the sealed log; the public row only says there was one
+              # error and screen text stay in the sealed log; the public row only says there was some
               grep '^row ' ../../../one.out >> ../../../bench.err
-              grep '^row ' ../../../one.out | sed -E "s/ run=[0-9]* / run=$i /; s/ error=.*/ error=1/" | tee -a ../../../rows.txt
+              grep '^row ' ../../../one.out | sed -E "s/ run=[0-9]* / run=$i /; s/ miss_rows=.*/ miss_rows=1/; s/ error=.*/ error=1/" | tee -a ../../../rows.txt
               pkill -x termenbox-server; pkill -x tmux
             done
             i=$((i + 1))

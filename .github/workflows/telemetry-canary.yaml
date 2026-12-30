@@ -70,4 +70,3 @@ jobs:
           secrets: |-
             ${{ secrets.BOARD_READ_TOKEN }}
             ${{ secrets.INTERNAL_KEY }}
-            ${{ secrets.REPORTER_APP_KEY }}

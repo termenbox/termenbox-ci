@@ -164,12 +164,20 @@ jobs:
           VERSIONS: ${{ needs.sweep.outputs.versions }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          bad=0
+          # The sealed value comes from a job that ran source code, so nothing of it is unpacked: the two members are read
+          # into files named here. An absent value is a job that did not finish; one that does not open fails this job.
           opened() {  # <sealed value> <file name>
+            [ -n "$1" ] || { echo 'sweep: did not finish'; return 0; }
             d="$RUNNER_TEMP/in/$2"; mkdir -p "$d"
-            [ -n "$1" ] && printf '%s' "$1" | base64 -d | tar -C "$d" -xz 2>/dev/null && bash review/hand.sh open "$d" "$2" "$d/clear" 2>/dev/null && cat "$d/clear"
+            for f in "$2.enc" "$2.key.enc"; do
+              printf '%s' "$1" | base64 -d 2>/dev/null | tar -xzOf - "./$f" > "$d/$f" 2>/dev/null || { echo 'sweep: the summary could not be opened'; return 1; }
+            done
+            bash review/hand.sh open "$d" "$2" "$d/clear" 2>/dev/null || { echo 'sweep: the summary could not be opened'; return 1; }
+            cat "$d/clear"
           }
-          SUMMARY=$(opened "$SEALED_SWEEP" sweep-summary.txt) || SUMMARY='sweep: did not finish'
-          TOOLS=$(opened "$SEALED_TOOLS" tools-summary.txt) || TOOLS='sweep: did not finish'
+          SUMMARY=$(opened "$SEALED_SWEEP" sweep-summary.txt) || bad=1
+          TOOLS=$(opened "$SEALED_TOOLS" tools-summary.txt) || bad=1
           month=$(date -u +%Y-%m)
           num=$(gh issue list -R "$REVIEW_REPO" -l sweep -s open --search "Sweep $month in:title" -L 1 --json number -q '.[0].number')
           if [ -z "$num" ]; then
@@ -180,3 +188,4 @@ jobs:
             [ -z "$VERSIONS" ] || printf '<!-- manifest %s -->\n' "$VERSIONS"
           } > "$RUNNER_TEMP/comment.md"
           gh issue comment "$num" -R "$REVIEW_REPO" -F "$RUNNER_TEMP/comment.md" >/dev/null
+          [ "$bad" = 0 ] || { echo "a sealed summary could not be opened"; exit 1; }

@@ -45,7 +45,7 @@ on:
         type: boolean
         default: false
       profile:
-        description: Run each size with a V8 CPU profile and a scroll pass; prints the profile, elements_by and scroll rows (round 1 only)
+        description: Run each size with a V8 CPU profile and a scroll pass; prints the profile and scroll rows; the profile and elements_by lines go to the sealed log (round 1 only)
         type: boolean
         default: false
 
