@@ -338,10 +338,7 @@ const LOUD = {
     "coverage :: coverage :: Passing-test list (vitest packages)",
     "tenon-parity :: parity :: Run the suite (output withheld except the counts and the failing case names)",
   ],
-  "read by the approver": [
-    "deploy-honeycomb :: plan :: Credentials are set", "deploy-honeycomb :: plan :: Thresholds agree with the board",
-    "deploy-honeycomb :: plan :: Terraform init", "deploy-honeycomb :: plan :: Terraform plan",
-  ],
+  "read by the approver: the plan's result and the source issue that holds it": ["deploy-honeycomb :: plan :: Post the plan"],
   "installs public tools": [
     "coverage :: coverage :: Install tmux (end-to-end tests drive real sessions)", "tenon-browser-bench :: bench :: Install wasm-pack",
     "tenon-parity :: parity :: Install wasm-pack", "tenon-phone-build :: build :: Install wasm-pack",
@@ -544,7 +541,7 @@ const secretNames = (x) => [...JSON.stringify(x ?? {}).matchAll(/secrets\.([A-Z0
 // nothing that code did not already have.
 test("the closing step of these jobs gets no secret beyond the job's own environment", () => {
   for (const [file, job] of [["control-status-probe.yaml", "probe"], ["telemetry-canary.yaml", "canary"], ["deploy-control.yaml", "deploy"],
-    ["deploy-control-staging.yaml", "deploy"], ["deploy-telemetry-receiver.yaml", "terraform"], ["deploy-honeycomb.yaml", "apply"]]) {
+    ["deploy-control-staging.yaml", "deploy"], ["deploy-telemetry-receiver.yaml", "terraform"], ["deploy-honeycomb.yaml", "plan"], ["deploy-honeycomb.yaml", "apply"]]) {
     const j = workflow(file).jobs[job];
     const last = j.steps.filter((s) => /\/actions\/(seal|finish)@/.test(s.uses || ""));
     assert.equal(last.length, 1, file);
@@ -606,6 +603,52 @@ test("the sweep report opens the sealed summaries without unpacking them, and fa
   assert.notEqual(r.status, 0);
   const left = spawnSync("find", [r.runner, "-type", "l", "-o", "-name", "extra"], { encoding: "utf8" }).stdout;
   assert.equal(left, "");
+});
+
+const planStep = (name) => stepsOf("deploy-honeycomb.yaml", "plan").find((s) => s.name === name);
+
+test("the Honeycomb plan job hands the app key only to steps before any source code runs, and the post gets an issues token", () => {
+  const steps = stepsOf("deploy-honeycomb.yaml", "plan");
+  const source = steps.findIndex((s) => s.name === "Thresholds agree with the board");
+  assert.ok(source > 0);
+  assert.deepEqual(steps.slice(source).filter((s) => secretNames(s).includes("REPORTER_APP_KEY")), []);
+  const mint = steps.findIndex((s) => s.id === "issues");
+  assert.ok(mint >= 0 && mint < source);
+  assert.equal(steps[mint].with.permissions, '{"issues":"write"}');
+  const post = planStep("Post the plan");
+  assert.equal(post.env.GH_TOKEN, "${{ steps.issues.outputs.token }}");
+  assert.equal(post.env.GH_REPO, "termenbox/termenbox-source");
+  assert.equal(post.if, "always() && steps.plan.conclusion != 'skipped'");
+});
+
+test("the Honeycomb plan goes to the source issue; the public log says the result and the issue number", () => {
+  const plan = planStep("Terraform plan").run, post = planStep("Post the plan").run;
+  const run = (tag, { code = 0, gh = "" } = {}) => {
+    const t = mkdtempSync(join(tmp, "plan-" + tag + "-"));
+    const stub = (name, body) => { writeFileSync(join(t, name), `#!/bin/sh\n${body}\n`); chmodSync(join(t, name), 0o755); };
+    stub("terraform", `echo 'query = private-definition'; echo 'api_key = hidden'; exit ${code}`);
+    stub("gh", gh || `case "$1 $2" in\n "issue list") echo 7 ;;\n "issue comment") while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" > "${join(t, "posted")}"; shift; done ;;\nesac`);
+    const env = { PATH: `${t}:${process.env.PATH}`, RUNNER_TEMP: t, RUN_URL: "u" };
+    writeFileSync(join(t, "plan.sh"), plan);
+    const planned = spawnSync("bash", [join(root, "scripts/quiet.sh"), join(t, "plan.sh")], { cwd: t, env, encoding: "utf8" });
+    const posted = sh(post, { ...env, PLAN_RESULT: planned.status ? "failure" : "success" }, t);
+    const body = readdirSync(t).includes("posted") ? readFileSync(join(t, "posted"), "utf8") : "";
+    return { planned: planned.status, status: posted.status, out: planned.stdout + planned.stderr + posted.stdout + posted.stderr, body };
+  };
+  for (const [tag, code, result] of [["ok", 0, "success"], ["bad", 1, "failure"]]) {
+    const r = run(tag, { code });
+    assert.equal(r.planned, code);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.body, /query = private-definition/);
+    assert.doesNotMatch(r.body, /hidden/);
+    assert.doesNotMatch(r.out, /private-definition|hidden/);
+    assert.match(r.out, new RegExp(`^plan ${result}: .*#7 `, "m"));
+  }
+  for (const [tag, gh] of [["list", "exit 1"], ["comment", `[ "$2" = list ] && echo 7 && exit 0; echo private-definition >&2; exit 1`], ["create", `[ "$2" = list ] && exit 0; exit 1`]]) {
+    const r = run(tag, { gh });
+    assert.notEqual(r.status, 0, tag);
+    assert.doesNotMatch(r.out, /private-definition/, tag);
+  }
 });
 
 test("the probe's public rows carry no screen or error text", () => {

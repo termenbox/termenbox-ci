@@ -3,8 +3,9 @@ run-name: "Deploy Honeycomb board · ${{ inputs.action }} · ${{ inputs.sha || '
 # Plans or applies infra/honeycomb of the source: the product telemetry board, its four queries and the two triggers
 # (canary-stale, install-failure-rate) in the owner's Honeycomb environment. Both jobs sit in the `cloud` environment,
 # whose required reviewer is the owner: nothing runs until they approve, and an apply needs a second approval after the
-# plan job's output can be read. The Terraform state lives in the R2 bucket of the
-# main account (the same backend as deploy-infra). Only status lines are printed, never Terraform's variable values.
+# plan can be read: the plan job comments it on the issue "Honeycomb plan" of the source repo, and the run's log names that
+# issue. The Terraform state lives in the R2 bucket of the main account (the same backend as deploy-infra). Only status
+# lines are printed, never Terraform's variable values.
 # Secrets in the `cloud` environment: HONEYCOMB_CONFIG_API_KEY (a configuration key that manages boards, queries,
 # triggers, columns and recipients, never the ingest key), HONEYCOMB_ALERT_EMAIL; CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID
 # and R2_SECRET_ACCESS_KEY are the backend's.
@@ -29,6 +30,9 @@ concurrency:
   group: deploy-honeycomb
 jobs:
   plan:
+    defaults:
+      run:
+        shell: quiet {0}
     name: Terraform plan (Honeycomb board)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -41,6 +45,15 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_EC2_METADATA_DISABLED: 'true'
     steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+      # Minted here, before any source code runs: the app key is in no later step, only this hour-long token is.
+      - name: Token to post the plan
+        id: issues
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"issues":"write"}'
       - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           sha: ${{ inputs.sha }}
@@ -71,10 +84,42 @@ jobs:
             -backend-config="secret_key=$AWS_SECRET_ACCESS_KEY" >/dev/null 2>&1 || { echo "terraform init failed"; exit 1; }
           echo "terraform init ok"
       - name: Terraform plan
+        id: plan
         working-directory: infra/honeycomb
         run: |
-          terraform plan -input=false -no-color -out=tfplan 2>&1 | grep -vE 'config_key|api_key|api_token|secret|alert_email|"[^" ]+@[^" ]+"' | tail -40
+          terraform plan -input=false -no-color -out=tfplan 2>&1 | grep -vE 'config_key|api_key|api_token|secret|alert_email|"[^" ]+@[^" ]+"' | tail -40 | tee "$RUNNER_TEMP/plan.txt"
           test "${PIPESTATUS[0]}" -eq 0
+      # a failed plan is posted too; a plan that cannot be posted fails the job, so there is nothing to approve unread
+      - name: Post the plan
+        if: always() && steps.plan.conclusion != 'skipped'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.issues.outputs.token }}
+          GH_REPO: termenbox/termenbox-source
+          PLAN_RESULT: ${{ steps.plan.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          fail() { echo "plan $PLAN_RESULT: it could not be posted to the source repo"; exit 1; }
+          title='Honeycomb plan'
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty" 2>/dev/null) || fail
+          if [ -z "$n" ]; then
+            url=$(gh issue create --title "$title" --body "One comment per plan run of the ci repo." 2>/dev/null) || fail
+            n=${url##*/}
+          fi
+          case "$n" in ''|*[!0-9]*) fail ;; esac
+          { printf 'Plan %s, run %s\n\n~~~~\n' "$PLAN_RESULT" "$RUN_URL"; cat "$RUNNER_TEMP/plan.txt"; printf '\n~~~~\n'; } > "$RUNNER_TEMP/plan.md" || fail
+          gh issue comment "$n" --body-file "$RUNNER_TEMP/plan.md" >/dev/null 2>&1 || fail
+          echo "plan $PLAN_RESULT: posted to issue #$n of the source repo"
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: deploy-honeycomb-plan
+          status: ${{ job.status }}
+          secrets: |-
+            ${{ secrets.HONEYCOMB_CONFIG_API_KEY }}
+            ${{ secrets.HONEYCOMB_ALERT_EMAIL }}
+            ${{ secrets.R2_ACCESS_KEY_ID }}
+            ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   apply:
     defaults:
