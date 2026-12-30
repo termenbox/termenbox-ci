@@ -44,7 +44,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -59,7 +59,7 @@ jobs:
 
       - name: Token to read pull requests and post the state
         id: source
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -81,7 +81,7 @@ jobs:
       # to start the review workflow of this repo
       actions: write
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,7 +96,7 @@ jobs:
 
       - name: Token to read pull requests and their state
         id: source
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -119,7 +119,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -132,7 +132,7 @@ jobs:
 
       - name: Token to read the ledger script and count the ready pull requests
         id: source
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -140,7 +140,7 @@ jobs:
 
       - name: Token to write the ledger
         id: ledger
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.RECORDER_APP_ID }}
           app-key: ${{ secrets.RECORDER_APP_KEY }}
@@ -162,7 +162,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -175,7 +175,7 @@ jobs:
 
       - name: Token to read pull requests and write the owner's issues
         id: source
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -185,7 +185,7 @@ jobs:
       - name: Token to read the ledger
         id: ledger
         continue-on-error: true
-        uses: termenbox/termenbox-ci/.github/actions/app-token@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}

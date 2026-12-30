@@ -29,7 +29,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       WRANGLER: wrangler@3.114.0
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
         with:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
