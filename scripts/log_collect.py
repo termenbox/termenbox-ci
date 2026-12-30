@@ -5,6 +5,8 @@ Used by .github/workflows/log-collect.yaml. Reads from the environment: RUN_ID a
 GH_TOKEN (reads that run's artifacts), LOGS_TOKEN (contents write on the logs repo), LOG_OPEN_KEY (the private half of
 the log seal) and RUNNER_TEMP. Each `<name>-log-sealed` artifact becomes `<name>.log`, scrubbed, attached to the release
 `run-<id>` as soon as it is ready, smallest first, so a huge or stuck log cannot lose the others; releases older than KEEP_DAYS are deleted.
+A `<name>-files-log-sealed` artifact holds a tarball of a job's run files in the place of the log: it becomes `<name>-files.tar.gz`,
+byte for byte. It is never unpacked here, not scrubbed, and left out whole when it is over MAX_FILES_BYTES.
 
 The artifacts are untrusted input: two members are read by their exact names, with bounded sizes, nothing is extracted by
 path or executed, and the asset name is rebuilt from a restricted alphabet. This runs in a public repo, so it prints only
@@ -26,6 +28,7 @@ from ci_failure import scrub  # noqa: E402
 
 LOGS_REPO = "termenbox/termenbox-ci-logs"
 SUFFIX = "-log-sealed"
+FILES = "-files"  # ends the stem of a tarball of run files
 KEEP_DAYS = 14
 MAX_ARTIFACTS = 200
 MAX_ZIP_BYTES = 64 * 1024 * 1024
@@ -33,6 +36,7 @@ MAX_KEY_BYTES = 4096
 MAX_LOG_BYTES = 8 * 1024 * 1024  # a longer log keeps its end
 SCRUB_SECONDS = 60  # for one log
 BUDGET_SECONDS = 360  # no log is opened after this, so the run ends by itself before the job's time limit
+MAX_FILES_BYTES = 64 * 1024 * 1024  # a larger tarball is left out: it cannot be cut
 CUT = "[...cut...]\n"
 
 
@@ -67,12 +71,17 @@ def artifacts(repo, run_id, token):
     return sorted(found.values(), key=lambda a: (a["size_in_bytes"], a["name"]))
 
 
+def is_files(artifact):
+    return artifact.endswith(FILES + SUFFIX)
+
+
 def asset_name(artifact, taken):
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", artifact[: -len(SUFFIX)]).lstrip(".-")[:100] or "job"
-    name, n = f"{stem}.log", 1
+    ext = ".tar.gz" if is_files(artifact) else ".log"
+    name, n = stem + ext, 1
     while name.lower() in taken:
         n += 1
-        name = f"{stem}-{n}.log"
+        name = f"{stem}-{n}{ext}"
     taken.add(name.lower())
     return name
 
@@ -86,7 +95,7 @@ def member(archive, name, limit):
 
 
 def open_sealed(artifact, repo, token, key_file, work):
-    """The clear text of one artifact, as bytes, cut to its end."""
+    """The clear bytes of one artifact: a log cut to its end, a tarball whole or not at all."""
     if artifact["expired"] or artifact["size_in_bytes"] > MAX_ZIP_BYTES:
         raise Failed("an artifact is expired or too large")
     packed, sealed, plain = (os.path.join(work, n) for n in ("artifact.zip", "log.enc", "log"))
@@ -98,9 +107,12 @@ def open_sealed(artifact, repo, token, key_file, work):
             f.write(member(z, "quiet.log.enc", MAX_ZIP_BYTES))
     key = run("opening a key", ["openssl", "pkeyutl", "-decrypt", "-inkey", key_file, "-pkeyopt", "rsa_padding_mode:oaep"], stdin=wrapped)
     run("opening a log", ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-pass", "stdin", "-in", sealed, "-out", plain], stdin=key)
-    limit = int(os.environ.get("MAX_LOG_BYTES") or MAX_LOG_BYTES)
+    files = is_files(artifact["name"])
+    limit = int(os.environ.get("MAX_FILES_BYTES") or MAX_FILES_BYTES) if files else int(os.environ.get("MAX_LOG_BYTES") or MAX_LOG_BYTES)
     with open(plain, "rb") as f:
         size = f.seek(0, os.SEEK_END)
+        if files and size > limit:
+            raise Failed("a tarball is too large")
         f.seek(max(0, size - limit))
         data = f.read()
     return CUT.encode() + data if size > limit else data
@@ -132,10 +144,13 @@ def keep_logs(found, repo, run_id, token, logs_token, work):
             bad += 1
             continue
         try:
-            text = timed_scrub(open_sealed(a, repo, token, key_file, work).decode("utf-8", "replace"), secrets)
+            data = open_sealed(a, repo, token, key_file, work)
+            if not is_files(a["name"]):
+                text = timed_scrub(data.decode("utf-8", "replace"), secrets)
+                data = (text or "(empty log)\n").encode()  # GitHub refuses an empty asset
             path = os.path.join(work, asset_name(a["name"], taken))
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text or "(empty log)\n")  # GitHub refuses an empty asset
+            with open(path, "wb") as f:
+                f.write(data)
             publish(path, repo, run_id, logs_token)
             os.remove(path)
             kept += 1
