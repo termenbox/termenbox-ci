@@ -34,8 +34,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.STAGING_CLOUDFLARE_ACCOUNT_ID }}
       WRANGLER: wrangler@3.114.0
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           sha: ${{ inputs.sha }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
@@ -99,7 +99,7 @@ jobs:
           echo "health: $code" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$code" = 200 ]
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: deploy-control-staging
           status: ${{ job.status }}

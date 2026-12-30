@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -49,7 +49,7 @@ jobs:
 
       - id: reviews
         name: Token to read the review repo
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.PUBLISHER_APP_ID }}
           app-key: ${{ secrets.PUBLISHER_APP_KEY }}
@@ -71,7 +71,7 @@ jobs:
           if-no-files-found: ignore
 
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: digest-review
           status: ${{ job.status }}
@@ -91,9 +91,9 @@ jobs:
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
 
-      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -106,7 +106,7 @@ jobs:
 
       - id: read-token
         name: Token to read pull requests of the source repo
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -218,7 +218,7 @@ jobs:
 
       - if: always()
         id: finish
-        uses: termenbox/termenbox-ci/.github/actions/finish@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/finish@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: digest-${{ strategy.job-index }}
           status: ${{ job.status }}

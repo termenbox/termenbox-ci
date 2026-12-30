@@ -29,10 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@9845b514efb54de43a2d0332cce10f9b56af8963
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
       - id: rt-src
         name: Token for the next step (contents)
-        uses: termenbox/termenbox-ci/.github/actions/app-token@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -86,7 +86,7 @@ jobs:
           [ "$rc" -eq 0 ] || tail -n 40 "$RUNNER_TEMP/verdict.txt"
           exit $rc
       - if: always()
-        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: cold-probe
           status: ${{ job.status }}
@@ -99,6 +99,6 @@ jobs:
           tar -C "$RUNNER_TEMP/tb-config" -czf "$RUNNER_TEMP/quiet.log" cold_probe.jsonl >/dev/null 2>&1
           echo packed=true >> "$GITHUB_OUTPUT"
       - if: always() && steps.pack.outputs.packed == 'true'
-        uses: termenbox/termenbox-ci/.github/actions/seal@9845b514efb54de43a2d0332cce10f9b56af8963
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: cold-probe-files
