@@ -89,7 +89,7 @@ exit 0
   const needs = JSON.stringify({ client: { result: "success" }, "browser-host": { result: "failure" }, sbom: { result: "success" }, "edition-proofs": { result: "skipped" } });
   const env = {
     PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runner, GITHUB_ACTION_PATH: join(t, ".github/actions/finish"),
-    OPEN_KEY: readFileSync(priv, "utf8"), NEEDS: needs, SHA: "a".repeat(40), RUN_URL: "https://example.invalid/runs/9",
+    OPEN_KEY: readFileSync(priv, "utf8"), LOG_KEY: "test-log-key", NEEDS: needs, SHA: "a".repeat(40), RUN_URL: "https://example.invalid/runs/9",
     GH_TOKEN: "dummy", APP_ID: "", APP_KEY: "", GH_REPO: "termenbox/termenbox-source", SCRUB_SECRETS: "",
   };
   const r = sh(stepScript("finish", "sealed-post"), env);
@@ -198,4 +198,50 @@ print(json.dumps(yaml.safe_load(open(sys.argv[1]))))`, join(root, ".github/actio
   const steps = JSON.stringify(a.runs.steps);
   assert.doesNotMatch(steps, /LOG_KEY|inputs\.key|-encrypted/);
   assert.deepEqual(a.runs.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@")).map((s) => s.with.name), ["${{ inputs.name }}-log-sealed"]);
+});
+
+// Two uses with one stem in one run upload one artifact name, and the second upload fails. A job's stems are expanded over its
+// matrix where that is readable here (a matrix built at run time counts as its first job), and a called workflow of this repo
+// shares the caller's run.
+test("no two seal or finish uses of a run share a stem", () => {
+  const r = spawnSync("python3", ["-I", "-c", `
+import collections, glob, itertools, os, re, sys, yaml
+flows = {os.path.basename(f): yaml.safe_load(open(f)) for f in glob.glob(sys.argv[1] + "/*.y*ml")}
+
+def cells(job):
+    m = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(m, dict):
+        return [{}]
+    axes = {k: v for k, v in m.items() if k not in ("include", "exclude") and isinstance(v, list)}
+    out = [dict(zip(axes, v)) for v in itertools.product(*axes.values())] if axes else []
+    if isinstance(m.get("include"), list):
+        out += m["include"]
+    return out or [{}]
+
+def stems(flow):
+    for name, job in (flows[flow].get("jobs") or {}).items():
+        called = re.search(r"/workflows/([^/@]+)", job.get("uses", ""))
+        if called and called.group(1) in flows and (job["uses"].startswith("./") or job["uses"].startswith("termenbox/termenbox-ci/")):
+            yield from stems(called.group(1))
+        for step in job.get("steps", []):
+            if not re.search(r"/actions/(seal|finish)(@|$)", step.get("uses", "")):
+                continue
+            for i, cell in enumerate(cells(job)):
+                stem = re.sub(r"[$][{][{] *strategy[.]job-index *[}][}]", str(i), step["with"]["name"])
+                stem = re.sub(r"[$][{][{] *matrix[.]([A-Za-z0-9_-]+) *[}][}]", lambda x: str(cell.get(x.group(1), x.group(0))), stem)
+                yield stem, name
+
+seen = 0
+for flow in sorted(flows):
+    by = collections.defaultdict(list)
+    for stem, job in stems(flow):
+        by[stem].append(job)
+        seen += 1
+    for stem, jobs in by.items():
+        if len(jobs) > 1:
+            print(flow, stem, *jobs)
+assert seen > 50, "the walk found too few uses"
+`, join(root, ".github/workflows")], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "");
 });

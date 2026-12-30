@@ -107,7 +107,7 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           key: ${{ secrets.LOG_KEY }}
-          name: build-${{ strategy.job-index }}
+          name: pages-build-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
@@ -224,7 +224,7 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           key: ${{ secrets.LOG_KEY }}
-          name: deploy-${{ strategy.job-index }}
+          name: pages-deploy-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}

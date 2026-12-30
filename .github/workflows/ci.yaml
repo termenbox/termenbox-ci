@@ -1743,7 +1743,7 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/finish@ff7ea0a72628ed25f3ca029b4dd53c85ccf79e3a
         with:
           key: ${{ secrets.LOG_KEY }}
-          name: security-surface-${{ strategy.job-index }}
+          name: security-surface-comment-${{ strategy.job-index }}
           status: ${{ job.status }}
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
