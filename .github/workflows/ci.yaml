@@ -56,6 +56,7 @@ concurrency:
 #   pages                                         (the client and probe pages, built once beside rust-build)
 #   e2e, browsers-real        needs rust-build, pages (real server binary); e2e also browser-host (the device browser host binary)
 #   static (x86_64, aarch64) -> e2e-static (+ pages), installer
+#   go-getter -> go-getter-report                 (the `go-getter` commit status; beside everything, not in `ci`)
 #   ci                                            (single result for branch protection)
 
 jobs:
@@ -2134,6 +2135,68 @@ jobs:
         with:
           name: media-stale-${{ strategy.job-index }}
           status: ${{ job.status }}
+
+  # The tier-3 checks and CI-placed verification checks of go-getter. The verification checks (format, lint, typecheck,
+  # build, test) are the cargo steps above, run there with a warm cache, so they are not repeated here. Not in the needs of
+  # `ci`: it has its own commit status, `go-getter`, which `go-getter-report` posts.
+  go-getter:
+    name: go-getter checks
+    if: inputs.repeat-script == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - if: ${{ !cancelled() }}
+        uses: termenbox/termenbox-ci/.github/actions/post-status@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          sha: ${{ github.event.client_payload.sha }}
+          context: go-getter
+          state: pending
+          description: running
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          depth: 0
+          base: ${{ github.event.client_payload.base }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: sh .go-getter/bin/go-getter check --stage ci
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: go-getter-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
+  # The status is posted by a job that runs no pull request code; it reads the outcome from `needs`.
+  go-getter-report:
+    name: go-getter report
+    needs: go-getter
+    if: ${{ always() && inputs.repeat-script == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/post-status@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          sha: ${{ github.event.client_payload.sha }}
+          context: go-getter
+          state: ${{ needs.go-getter.result == 'success' && 'success' || 'failure' }}
+          description: ${{ needs.go-getter.outputs.fail || 'go-getter checks' }}
 
   ci:
     name: CI result
