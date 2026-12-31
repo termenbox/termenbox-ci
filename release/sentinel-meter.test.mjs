@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ test("shares and the last pass age over the window", () => {
 test("a fresh run is expected once per 6 hours and the recorded share never passes 1", () => {
   const fresh = (ago) => ok(ago, { kind: "fresh" });
   assert.equal(row(read(lines(fresh(H))), "j1", "beta", "fresh").recordedShare, 0.25);
-  assert.equal(row(read(lines(...[1, 2, 3, 4, 5, 6].map((n) => fresh(n * H)))), "j1", "beta", "fresh").recordedShare, 1);
+  assert.equal(row(read(lines(...[1, 7, 13, 19, 23].map((n) => fresh(n * H)))), "j1", "beta", "fresh").recordedShare, 1);
 });
 
 test("an unknown result is not a recorded run", () => {
@@ -60,18 +60,17 @@ test("a rerun joins the line of its own journey, channel and kind", () => {
 
 test("a stale reading is unknown", () => {
   const r = row(read(lines(ok(16 * MIN))));
-  assert.equal(r.verdict, "unknown");
-  assert.equal(r.passShare, 1);
+  assert.deepEqual([r.recordedShare, r.passShare, r.lastPassAgeS, r.verdict], ["unknown", "unknown", "unknown", "unknown"]);
 });
 
 test("an empty window has no pass share and no last pass age", () => {
-  const r = row(read(lines(ok(2 * DAY))));
-  assert.deepEqual([r.recordedShare, r.passShare, r.lastPassAgeS, r.verdict], [0, "unknown", "unknown", "unknown"]);
+  const r = row(read(lines(ok(2 * H, { kind: "fresh" })), H), "j1", "beta", "fresh");
+  assert.deepEqual([r.recordedShare, r.passShare, r.lastPassAgeS, r.verdict], [0, "unknown", "unknown", "pass"]);
 });
 
 test("a line from the future is not counted", () => {
   const r = row(read(lines(ok(-MIN))));
-  assert.deepEqual([r.recordedShare, r.passShare, r.verdict], [0, "unknown", "unknown"]);
+  assert.deepEqual([r.recordedShare, r.passShare, r.verdict], ["unknown", "unknown", "unknown"]);
 });
 
 test("a missing, unreadable, empty or malformed source reads unknown", () => {
@@ -86,7 +85,7 @@ test("a malformed line is counted and its content never printed", () => {
   const path = file(`${formatLine(ok(MIN))}\nsecret words\n`);
   const m = read(path);
   assert.equal(m.refused, 1);
-  assert.equal(row(m).verdict, "pass");
+  assert.equal(row(m).verdict, "unknown");
   for (const flags of [[], ["--report"], ["--json"]]) {
     const out = execFileSync(process.execPath, [SCRIPT, "--file", path, ...flags], { encoding: "utf8" });
     assert.equal(out.includes("secret"), false);
@@ -106,9 +105,71 @@ test("an unknown reading exits 0, bad arguments do not and are not echoed", () =
   assert.equal(none.status, 0);
   assert.equal(JSON.parse(none.stdout).source, "missing");
   const path = join(dir, "absent");
-  for (const args of [[], ["--file"], ["--file", path, "--window", "secret"], ["--file", path, "--window", "0h"], ["--file", path, "--window"], ["--file", path, "secret"]]) {
+  for (const args of [["--file"], ["--file", path, "--window", "secret"], ["--file", path, "--window", "0h"], ["--file", path, "--window"], ["--file", path, "secret"]]) {
     const r = run(...args);
     assert.equal(r.status, 2, args.join(" "));
     assert.equal((r.stdout + r.stderr).includes("secret"), false);
   }
+});
+
+const fail = (ago, o = {}) => ok(ago, { result: "fail", ...o });
+const again = (ago, o = {}) => ok(ago, { rerun: true, ...o });
+
+test("a rerun only replaces a run it can answer for, otherwise the fail stays", () => {
+  const cases = {
+    "unknown result": [[fail(10 * MIN), again(9 * MIN, { result: "unknown" })], 0],
+    "dated after now": [[fail(MIN), again(-MIN)], "unknown"],
+    "started too late": [[fail(20 * MIN), again(10 * MIN)], 0.5],
+    "started before the run": [[fail(8 * MIN), again(10 * MIN)], 0.5],
+    "second rerun": [[fail(10 * MIN), again(9 * MIN, { result: "fail" }), again(8 * MIN)], 0.5],
+    "rerun of a rerun with no first run": [[again(9 * MIN, { result: "fail" }), again(8 * MIN)], 0.5],
+  };
+  for (const [name, [rs, passShare]] of Object.entries(cases)) assert.equal(row(read(lines(...rs), H)).passShare, passShare, name);
+  assert.equal(row(read(lines(again(MIN)), H)).passShare, 1, "no earlier run");
+});
+
+test("a row with a stale, missing or future reading shows no shares", () => {
+  for (const [name, r] of [["stale", ok(16 * MIN)], ["missing", ok(MIN, { journey: "j2" })], ["future", ok(-MIN)]]) {
+    const got = row(read(lines(ok(20 * MIN, name === "missing" ? { journey: "j2" } : {}), r), H));
+    assert.deepEqual([got.recordedShare, got.passShare, got.lastPassAgeS, got.verdict], ["unknown", "unknown", "unknown", "unknown"], name);
+  }
+});
+
+test("a refused line after a row's newest line makes its verdict unknown, an older one does not", () => {
+  const good = formatLine(ok(5 * MIN));
+  const later = formatLine(ok(MIN, { journey: "j2" }));
+  const cut = read(file(`${good}\n${later.slice(0, 40)}`));
+  assert.equal(row(cut).verdict, "unknown");
+  const mixed = read(file(`${good}\nbroken\n${later}\n`));
+  assert.equal(row(mixed).verdict, "unknown");
+  assert.equal(row(mixed, "j2").verdict, "pass");
+  assert.equal(row(read(file(`broken\n${good}\n`))).verdict, "pass");
+});
+
+test("lines clustered in one schedule slot count once", () => {
+  assert.equal(row(read(lines(...[1, 2, 3, 4].map(() => ok(MIN))), H)).recordedShare, 0.083);
+  assert.equal(row(read(lines(ok(3 * MIN), ok(2 * MIN), ok(MIN)), H)).recordedShare, 0.083);
+});
+
+test("without --file the state path comes from SENTINEL_STATE, else the default", () => {
+  const run = (env) => spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", cwd: dir, env: { PATH: process.env.PATH, ...env } });
+  const none = run({});
+  assert.equal(none.status, 0);
+  assert.equal(JSON.parse(none.stdout).source, "missing");
+  assert.equal(JSON.parse(run({ SENTINEL_STATE: file("\n") }).stdout).source, "empty");
+  mkdirSync(join(dir, "release"));
+  writeFileSync(join(dir, "release", "sentinel-state.jsonl"), "broken\n");
+  assert.equal(JSON.parse(run({}).stdout).source, "malformed");
+});
+
+test("the JSON output names each journey's rule", () => {
+  const m = read(lines(ok(MIN)));
+  assert.deepEqual([...new Set(m.rows.map((r) => r.rule))], ["func.journey.install-and-pair", "func.journey.open-a-session", "func.journey.answer-a-prompt"]);
+});
+
+test("--report changes the output", () => {
+  const path = lines(ok(MIN));
+  const run = (...flags) => execFileSync(process.execPath, [SCRIPT, "--file", path, ...flags], { encoding: "utf8" });
+  assert.notEqual(run("--report"), run());
+  assert.match(run("--report"), /^journey +name +channel/m);
 });
