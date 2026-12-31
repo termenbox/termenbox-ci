@@ -1,0 +1,160 @@
+# Answers one question about one commit of the source: does it compile, does a Rust test pass, a client test, one browser
+# script. It runs only the kind asked for, restores the caches of CI and writes none, posts no commit status and gates
+# nothing. The answer is the run's conclusion; the job's log is sealed like every job's and read once log-collect.yaml
+# has kept it. The inputs are read from the event file: a step's environment is printed in this public log.
+name: Check
+run-name: "Check · ${{ inputs.kind }} · ${{ inputs.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Source commit to run on'
+        type: string
+        required: true
+      kind:
+        description: 'compile: clippy on the Rust workspace; rust-test; client-test; e2e: one script of packages/client/e2e/'
+        type: choice
+        options: [compile, rust-test, client-test, e2e]
+        required: true
+      filter:
+        description: 'compile: a crate name; rust-test: a test name filter; client-test: a test file filter; e2e: the script name (required). Empty runs all of the kind'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: quiet {0}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      # The only step that holds a key; it runs before any code of the source.
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          sha: ${{ inputs.sha }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - name: Install Rust toolchain
+        if: inputs.kind != 'client-test'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      - if: inputs.kind == 'compile'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-lint
+          save-if: false
+
+      - if: inputs.kind == 'rust-test'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-test-opt
+          save-if: false
+
+      - if: inputs.kind == 'e2e'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-ci
+          save-if: false
+
+      - name: Compile
+        if: inputs.kind == 'compile'
+        run: |
+          filter="$(jq -r '.inputs.filter // ""' "$GITHUB_EVENT_PATH")"
+          if [ -n "$filter" ]; then cargo clippy -p "$filter" --all-targets; else cargo clippy --workspace --all-targets; fi
+
+      - name: Start the sshd test hosts
+        if: inputs.kind == 'rust-test' && hashFiles('scripts/ssh-fixture.sh') != ''
+        run: sh scripts/ssh-fixture.sh
+
+      # With a filter the quarantine list is not applied: the test asked for is the test that runs.
+      - name: Rust tests
+        if: inputs.kind == 'rust-test'
+        run: |
+          filter="$(jq -r '.inputs.filter // ""' "$GITHUB_EVENT_PATH")"
+          if [ -n "$filter" ]; then
+            cargo test --workspace -- "$filter"
+          else
+            skip=""
+            if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
+            cargo test --workspace -- $skip
+          fi
+
+      - if: inputs.kind == 'client-test' || inputs.kind == 'e2e'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - if: inputs.kind == 'client-test' || inputs.kind == 'e2e'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - if: inputs.kind == 'client-test' || inputs.kind == 'e2e'
+        uses: ./.github/actions/pnpm-restore
+
+      # The client imports the generated Tenon module (packages/tenon/pkg); a ref without the action skips it.
+      - if: (inputs.kind == 'client-test' || inputs.kind == 'e2e') && hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
+        uses: ./.github/actions/tenon-wasm
+
+      - if: inputs.kind == 'client-test' || inputs.kind == 'e2e'
+        run: pnpm install --frozen-lockfile
+
+      - name: Client tests
+        if: inputs.kind == 'client-test'
+        run: |
+          filter="$(jq -r '.inputs.filter // ""' "$GITHUB_EVENT_PATH")"
+          pnpm --filter termenbox-client exec vitest run ${filter:+"$filter"}
+
+      - name: Check the script name
+        if: inputs.kind == 'e2e'
+        run: |
+          script="$(jq -r '.inputs.filter // ""' "$GITHUB_EVENT_PATH")"
+          script="${script%.mjs}"
+          case "$script" in ''|*[!A-Za-z0-9_-]*) echo "the filter is not a plain script name"; exit 1 ;; esac
+          [ -f "packages/client/e2e/$script.mjs" ] || { echo "no such script"; exit 1; }
+
+      - name: Restore the server binary of these sources
+        if: inputs.kind == 'e2e'
+        id: bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/ci/termenbox-server
+            target/ci/termenbox-server-ee
+          key: server-bin-ci-${{ hashFiles('packages/server/**', 'packages/ee/**', 'packages/server-ee/**', 'packages/core/**', 'packages/agent/**', 'packages/bridge-contract/**', 'packages/mux/**', 'Cargo.toml', 'Cargo.lock', 'infra/owner-relay/dist/**', '.github/scripts/build-tmux.sh') }}
+
+      - name: Build the server
+        if: inputs.kind == 'e2e' && steps.bin.outputs.cache-hit != 'true'
+        run: cargo build --workspace --profile ci
+
+      - name: One browser script
+        if: inputs.kind == 'e2e'
+        run: |
+          script="$(jq -r '.inputs.filter' "$GITHUB_EVENT_PATH")"
+          pnpm --filter termenbox-client run e2e:build
+          cd packages/client
+          TERMENBOX_BIN="$GITHUB_WORKSPACE/target/ci/termenbox-server" E2E_ARTIFACTS="$RUNNER_TEMP/e2e-artifacts" node "e2e/${script%.mjs}.mjs"
+
+      - if: always()
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: check-${{ strategy.job-index }}
+          status: ${{ job.status }}
