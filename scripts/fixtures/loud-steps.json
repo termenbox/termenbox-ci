@@ -26,7 +26,7 @@
  "ci :: browsers :: pack": "e1c900377421c692",
  "ci :: browsers-real :: pack": "e1c900377421c692",
  "ci :: changes :: Matrices": "3a518f581abe459a",
- "ci :: ci :: docs": "6c672847dfcd57d8",
+ "ci :: ci :: docs": "52bd6e5e5eca2b75",
  "ci :: decision-speed :: Read the meter (numbers only)": "4b77f12f1552088e",
  "ci :: e2e :: pack": "e1c900377421c692",
  "ci :: rust-build :: pack": "2cd81f01c6a05368",
