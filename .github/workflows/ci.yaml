@@ -84,6 +84,7 @@ jobs:
       server: ${{ steps.scope.outputs.server }}
       client: ${{ steps.scope.outputs.client }}
       installer: ${{ steps.scope.outputs.installer }}
+      ship: ${{ steps.scope.outputs.ship }}
       smoke: ${{ steps.scope.outputs.smoke }}
       update_smoke: ${{ steps.scope.outputs.update_smoke }}
       browsers_matrix: ${{ steps.matrices.outputs.browsers }}
@@ -777,10 +778,17 @@ jobs:
         if: hashFiles('scripts/ssh-fixture.sh') != ''
         run: sh scripts/ssh-fixture.sh
 
+      # A quick run (a pull request push) leaves out the slow tests the source lists, unless the pull request touches what
+      # they test. Only an explicit `false` does: a run that did not ask (master/develop, manual, daily) runs them all.
       - name: Run tests
+        env:
+          QUICK_SHIP: ${{ github.event.client_payload.event == 'pull_request' && needs.changes.outputs.ship || '' }}
         run: |
           skip=""
           if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
+          if [ "$QUICK_SHIP" = false ] && [ -f .github/scripts/quick-skip-rust.txt ]; then
+            skip="$skip $(sed -n 's/^[a-z_].*/--skip &/p' .github/scripts/quick-skip-rust.txt)"
+          fi
           cargo test --workspace -- $skip
 
       # The vendored engines are upstream plus the patch series in the repo: a hand edit of vendor/ or a lost patch fails here.

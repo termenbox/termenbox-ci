@@ -2,7 +2,9 @@
 // `ci-quick`, never `ci`; every other run keeps all its jobs and `ci`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const ci = readFileSync(new URL("../.github/workflows/ci.yaml", import.meta.url), "utf8");
 const job = (name) => {
@@ -50,4 +52,17 @@ assert.ok(!green(true, [...skips, "rust-build"]), "a quick run of a server chang
 for (const n of ["client-test", "rust-test", "browser-host", "security-surface", "edition-proofs"])
   assert.ok(!green(true, [...skips, n]), `a quick run does not excuse ${n}`);
 for (const n of skips) assert.ok(!green(false, [n]), `a full run does not excuse ${n}`);
+// The slow tests the source lists are left out only by a quick run that says nothing they test changed.
+const tests = job("rust-test");
+assert.match(tests, /\n          QUICK_SHIP: \$\{\{ github\.event\.client_payload\.event == 'pull_request' && needs\.changes\.outputs\.ship \|\| '' \}\}\n/);
+assert.ok(job("changes").includes("\n      ship: ${{ steps.scope.outputs.ship }}\n"));
+const run = tests.match(/name: Run tests\n[\s\S]*?\n        run: \|\n((?:          .*\n|\n)+)/)[1].replace(/^ {10}/gm, "");
+const source = mkdtempSync(join(tmpdir(), "quick-set-"));
+mkdirSync(join(source, ".github/scripts"), { recursive: true });
+writeFileSync(join(source, ".github/scripts/quick-skip-rust.txt"), "# comment\na::tests::slow\nb::tests::slower\n");
+const args = (ship) =>
+  execFileSync("bash", ["-e", "-c", `cargo() { echo "$*"; }\n${run}`], { cwd: source, env: { PATH: process.env.PATH, QUICK_SHIP: ship } }).toString().trim().replace(/ +/g, " ");
+assert.equal(args("false"), "test --workspace -- --skip a::tests::slow --skip b::tests::slower");
+for (const ship of ["true", ""]) assert.equal(args(ship), "test --workspace --", `QUICK_SHIP=${ship} runs every test`);
+rmSync(source, { recursive: true });
 console.log("quick-set: ok");
