@@ -1203,7 +1203,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.browsers_matrix) }}
-    container: ${{ matrix.engine != 'chromium' && 'ghcr.io/termenbox/termenbox-ci@sha256:287b70e63f7ff1f8b5e44e2402034c0f736ad9bd0d5f81e5411aa51fefd18c6a' || '' }}
+    container: ${{ matrix.engine != 'chromium' && 'ghcr.io/termenbox/termenbox-ci@sha256:3b6ba98953339a008343efc476a25010057574c23c2a791e56264c19b88af50b' || '' }}
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
@@ -1306,7 +1306,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.real_matrix) }}
-    container: ${{ matrix.engine != 'chromium' && 'ghcr.io/termenbox/termenbox-ci@sha256:287b70e63f7ff1f8b5e44e2402034c0f736ad9bd0d5f81e5411aa51fefd18c6a' || '' }}
+    container: ${{ matrix.engine != 'chromium' && 'ghcr.io/termenbox/termenbox-ci@sha256:3b6ba98953339a008343efc476a25010057574c23c2a791e56264c19b88af50b' || '' }}
     outputs:
       fail: ${{ steps.finish.outputs.summary }}
     steps:
