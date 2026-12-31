@@ -140,7 +140,7 @@
  "repo-checks :: checks :: One approval per run": "78e5f38731dca792",
  "repo-checks :: checks :: Pages deployments share one concurrency group": "7891656d35d03948",
  "repo-checks :: checks :: Registry build caches carry the release channel": "53dc3e0e2b963dbb",
- "repo-checks :: checks :: Tests of the checks and of the Worker triggers": "6f4accf1e0f88077",
+ "repo-checks :: checks :: Tests of the checks and of the Worker triggers": "0fd1668f7d346bc6",
  "repo-checks :: checks :: Tests of the release scripts": "4f3144cf6a15cbe1",
  "repo-checks :: checks :: The ready flow runs one shape, silently": "d0a08c214e23739f",
  "repo-checks :: checks :: The release gates carry their token": "b82fc96eb600dc90",

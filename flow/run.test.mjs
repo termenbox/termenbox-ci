@@ -125,6 +125,7 @@ test('the newest status of a context counts, and only a run of the ci repo vouch
     green('go-getter', 2),
     green('flow'),
   ];
+  assert.deepEqual(Object.keys(await contextsOf([green('ci-quick')], async () => 'success')), ['ci-quick']);
   assert.deepEqual(await contextsOf(list, async (id) => (id === '1' ? 'success' : 'failure')), {
     ci: { state: 'pending', by: APP, run: 'success' },
     docs: { state: 'success', by: APP, run: null },

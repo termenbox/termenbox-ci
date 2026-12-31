@@ -51,6 +51,10 @@ esac
 // The fake serves `.statuses[]`-filtered output already: the jq filter of the real call is applied by gh, so it prints the state.
 const full = (r, why) => { assert.equal(r.smoke, false, why); };
 
+// only a full run's `ci` vouches for the previous head: a head that has `ci-quick` alone reads as not green
+assert.match(run, /select\(\.context == "ci"\)/);
+full(shape({ status: "", desc: "" }), "a previous head with no ci status");
+
 assert.equal(shape().smoke, true, "a disjoint update runs the smoke set");
 assert.match(shape().stdout, /none shared/);
 full(shape({ status: "failure" }), "a red previous head");
