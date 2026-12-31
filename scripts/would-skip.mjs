@@ -4,7 +4,8 @@
 // under test can write it.
 //
 // A record is keyed by job, matrix leg, the source's whole tree, the runner image, the container digests, the Rust stable
-// channel, and the trees of the workflows, actions and this script. No job's inputs are narrowed.
+// channel, and the trees of the workflows, actions and this script. A job in NARROWED has the listed top-level folders
+// left out of its source tree: it removes them before it runs anything, so it cannot read them.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -12,6 +13,16 @@ import { pathToFileURL } from "node:url";
 
 export const SKIPPABLE = ["tenon", "client", "client-test", "native", "android", "rust-lint", "rust-build", "rust-test",
   "edition-proofs", "pages", "browser-host", "e2e", "decision-speed", "browsers", "browsers-real", "static", "e2e-static"];
+
+/**
+ * Top-level folders left out of a job's inputs. Only for a job that removes them first and whose every command fails, not
+ * passes with less checked, when it misses a file: compiling does, a test that walks a folder does not.
+ */
+export const NARROWED = { "rust-lint": ["docs"] };
+
+/** The source's top-level entries without the folders left out, as one hash. */
+export const treeWithout = (entries, left) => createHash("sha256")
+  .update(JSON.stringify(entries.filter((e) => !(e.type === "tree" && left.includes(e.path))).map((e) => [e.path, e.mode, e.sha]))).digest("hex");
 
 /** Never skippable, with the reason. A job in neither list is never skippable either, and the script test fails on it. */
 export const NEVER = {
@@ -61,7 +72,7 @@ export function runKind(eventName, event) {
 }
 
 export const recordKey = (job, leg, inputs) =>
-  createHash("sha256").update(JSON.stringify([job, leg, inputs.tree, inputs.image, inputs.toolchain, inputs.ci])).digest("hex");
+  createHash("sha256").update(JSON.stringify([job, leg, inputs.without?.[job] ?? inputs.tree, inputs.image, inputs.toolchain, inputs.ci])).digest("hex");
 
 /**
  * `legs` are the run's jobs as the API lists them; `records` the keys written by earlier runs. A leg would be skipped when
@@ -104,8 +115,11 @@ export async function report({ env, ci, gh, git, toolchain, log }) {
   if (!kind.writes) return log(`would-skip: this run neither skips nor records`);
   if (!/^[0-9a-f]{40}$/.test(env.SHA ?? "") || !env.ImageOS || !env.ImageVersion) return log("would-skip: no reading: no commit or no runner image");
   const source = gh(["api", `repos/${env.SOURCE}/commits/${env.SHA}`], { token: env.SOURCE_TOKEN });
+  const tree = JSON.parse(source).commit.tree.sha;
+  const top = JSON.parse(gh(["api", `repos/${env.SOURCE}/git/trees/${tree}`], { token: env.SOURCE_TOKEN })).tree;
   const inputs = {
-    tree: JSON.parse(source).commit.tree.sha,
+    tree,
+    without: Object.fromEntries(Object.entries(NARROWED).map(([job, left]) => [job, treeWithout(top, left)])),
     image: [`${env.ImageOS}-${env.ImageVersion}`, ...new Set(ci.match(/(?<=@)sha256:[0-9a-f]{64}/g) ?? [])].join(" "),
     toolchain: await toolchain(),
     ci: git(["rev-parse", "HEAD:.github/workflows", "HEAD:.github/actions", "HEAD:scripts/would-skip.mjs"]).trim(),

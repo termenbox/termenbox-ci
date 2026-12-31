@@ -573,6 +573,10 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
 
+      # The would-skip report leaves docs/ out of this job's inputs. Removing it is what makes that true: a source that
+      # starts to read a file of docs/ while compiling fails here.
+      - run: rm -rf docs
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:

@@ -1,7 +1,7 @@
 // node scripts/would-skip.test.mjs : the report of which jobs had passed before on the same inputs.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { NEVER, REPORTERS, SKIPPABLE, evaluate, parseJobs, recordKey, recordsFrom, report, runKind } from "./would-skip.mjs";
+import { NARROWED, NEVER, REPORTERS, SKIPPABLE, evaluate, parseJobs, recordKey, recordsFrom, report, runKind, treeWithout } from "./would-skip.mjs";
 
 const ci = readFileSync(new URL("../.github/workflows/ci.yaml", import.meta.url), "utf8");
 const jobs = parseJobs(ci);
@@ -55,6 +55,26 @@ assert.deepEqual(skips([leg("static"), leg("installer", "skipped")], [leg("stati
 const two = [leg("e2e", "success", "Browser end-to-end and resource gates (1/4)"), leg("e2e", "success", "Browser end-to-end and resource gates (2/4)"), leg("browser-host")];
 assert.deepEqual(skips(two, [two[0], two[2]]), ["e2e"], "one leg without a record keeps the producer");
 
+// A narrowed job removes what is left out of its inputs before anything of the source runs, on every run, and only
+// compiles: a new command in it has to be shown to fail on a missing file before it is added here.
+assert.deepEqual(NARROWED, { "rust-lint": ["docs"] });
+const lint = job("rust-lint").text;
+assert.deepEqual([...lint.matchAll(/^      (?:- |  )run: (.*)$/gm)].map((m) => m[1]),
+  ["rm -rf docs", "cargo fmt --all -- --check", "cargo clippy --workspace --all-targets"]);
+assert.match(lint, /checkout-private@.*\n(?:        .*\n)+\n(?:      #.*\n)*      - run: rm -rf docs\n\n/, "straight after the checkout, with no condition");
+assert.doesNotMatch(lint, /upload-artifact|uses: \.\//);
+
+// A change under docs/ alone keeps a narrowed job's key and changes every other; a change elsewhere changes both.
+const entry = (path, sha, type = "tree") => ({ path, sha, type, mode: "040000" });
+const keys = (top, tree) => ["rust-lint", "rust-test"].map((id) =>
+  recordKey(id, "leg", { ...inputs, tree, without: { "rust-lint": treeWithout(top, NARROWED["rust-lint"]) } }));
+const before = keys([entry("docs", "1"), entry("packages", "1")], "t1");
+const docsOnly = keys([entry("docs", "2"), entry("packages", "1")], "t2");
+const code = keys([entry("docs", "1"), entry("packages", "2")], "t3");
+assert.deepEqual([docsOnly[0] === before[0], docsOnly[1] === before[1]], [true, false]);
+assert.deepEqual([code[0] === before[0], code[1] === before[1]], [false, false]);
+assert.notEqual(treeWithout([entry("docs", "1", "blob")], ["docs"]), treeWithout([], ["docs"]), "only a folder is left out");
+
 // Records of other runs, written by the workflow's own token, only.
 const d = (login, run, keys) => ({ creator: { login }, environment: "would-skip-record", payload: { run, keys } });
 assert.deepEqual([...recordsFrom([d("github-actions[bot]", "1", ["a"]), d("someone", "2", ["b"]), d("github-actions[bot]", "9", ["c"])], "9")], ["a"]);
@@ -73,6 +93,7 @@ async function run(over, store, conclusion = "success") {
   const gh = (args, opts = {}) => {
     const path = args.find((a) => a.startsWith("repos/"));
     if (args.includes("POST")) return posts.push(JSON.parse(opts.input).payload);
+    if (path.includes("/git/trees/")) return JSON.stringify({ tree: [{ path: "packages", type: "tree", mode: "040000", sha: "p" }] });
     if (path.includes("/commits/")) return JSON.stringify({ commit: { tree: { sha: tree } } });
     if (path.includes("/jobs")) return JSON.stringify({ name: sample("native"), conclusion, started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:03:00Z" }) + "\n";
     return JSON.stringify(store);
