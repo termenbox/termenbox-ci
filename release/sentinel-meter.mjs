@@ -79,9 +79,9 @@ export function meter({ source, results, skipped, at, lastRefused, now, windowMs
         const recorded = runs.filter((r) => r.journey === journey && r.channel === channel && r.kind === kind && r.result !== "unknown");
         const passes = recorded.filter((r) => r.result === "pass");
         const current = reading({ results, journey, channel, kind, now });
-        const known = !NO_READING.includes(current.why);
         // A refused line after the newest accepted one may be the newer result of this row.
         const cutOff = current.last !== undefined && lastRefused > at.get(current.last);
+        const known = !cutOff && !NO_READING.includes(current.why);
         rows.push({
           journey,
           name: NAMES[journey],

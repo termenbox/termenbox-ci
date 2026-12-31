@@ -140,6 +140,7 @@ test("a refused line after a row's newest line makes its verdict unknown, an old
   const later = formatLine(ok(MIN, { journey: "j2" }));
   const cut = read(file(`${good}\n${later.slice(0, 40)}`));
   assert.equal(row(cut).verdict, "unknown");
+  assert.deepEqual([row(cut).recordedShare, row(cut).passShare, row(cut).lastPassAgeS], ["unknown", "unknown", "unknown"]);
   const mixed = read(file(`${good}\nbroken\n${later}\n`));
   assert.equal(row(mixed).verdict, "unknown");
   assert.equal(row(mixed, "j2").verdict, "pass");
