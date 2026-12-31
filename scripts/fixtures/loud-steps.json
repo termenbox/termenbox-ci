@@ -124,7 +124,7 @@
  "release-resign :: approve :: echo \"approved\"": "bb0716b423bd9609",
  "release-stable :: apk :: Start the APK build": "439d1254e90d2c02",
  "release-stable :: approve :: echo \"approved\"": "bb0716b423bd9609",
- "release-stable :: full-ci :: A green full run of this commit, or one started now": "f40bcd0b19f74a98",
+ "release-stable :: full-ci :: A green full run of this commit, or one started now": "b55e91221942a3eb",
  "release-tools :: composite :: dest=\"$RUNNER_TEMP/release-tools\"": "6206b5f4859aa8ac",
  "repo-checks :: checks :: Comments name nothing internal": "262146ba6a4d90ae",
  "repo-checks :: checks :: Every action reference is a full commit": "0352832581cc5261",
