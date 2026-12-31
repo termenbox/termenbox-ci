@@ -1919,7 +1919,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: rust-ci
+          # The frame proof runs `cargo test`: take the test profile's dependencies from the Rust tests' cache. The release
+          # build's cache (rust-ci) holds only `ci` profile artifacts, so the tests compiled every dependency again.
+          shared-key: rust-test-opt
           save-if: false
 
       # After the cache: on a partial key match (any Cargo.lock change) rust-cache pre-cleans target/, deleting every
