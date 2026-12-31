@@ -90,7 +90,9 @@ jobs:
         run: |
           filter="$(jq -r '.inputs.filter // ""' "$GITHUB_EVENT_PATH")"
           if [ -n "$filter" ]; then
-            cargo test --workspace -- "$filter"
+            set -o pipefail
+            cargo test --workspace -- "$filter" 2>&1 | tee "$RUNNER_TEMP/rust-test.log"
+            grep -qE '^test result: .* [1-9][0-9]* (passed|failed)' "$RUNNER_TEMP/rust-test.log" || { echo "no test matched the filter"; exit 1; }
           else
             skip=""
             if [ -f scripts/quarantine.mjs ]; then skip="$(node scripts/quarantine.mjs skip rust)"; fi
@@ -147,6 +149,8 @@ jobs:
 
       - name: One browser script
         if: inputs.kind == 'e2e'
+        env:
+          STATUS_ROLLUP: strict
         run: |
           script="$(jq -r '.inputs.filter' "$GITHUB_EVENT_PATH")"
           pnpm --filter termenbox-client run e2e:build
