@@ -48,8 +48,9 @@ concurrency:
 #
 # Job graph (the critical path is rust-build -> e2e / browsers-real; lint and tests run beside it, not before it):
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
-#   tenon -> client, pages, browsers              (the generated Tenon module, built once and passed on as an artifact)
-#   client                                        (typecheck, build, unit tests, bundle gate)
+#   tenon -> client, client-test, pages, browsers (the generated Tenon module, built once and passed on as an artifact)
+#   client                                        (typecheck, build, bundle gate)
+#   client-test                                   (the client unit tests, in shards; beside `client`, which does not wait)
 #   rust-lint | rust-build | rust-test            (three cargo jobs in parallel instead of one long chain)
 #   quarantine                                    (the listed flaky tests, run with retries; never blocks, not in `ci`)
 #   repeat                                        (a manual dispatch with `repeat-script`: one e2e script N times, counts only; no other job runs)
@@ -295,7 +296,6 @@ jobs:
   client:
     name: Client (typecheck, build)
     needs: [changes, tenon]
-    # Also on a server-only change: the client's unit tests read fixtures the server writes (secure vectors, the status frame).
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -399,8 +399,6 @@ jobs:
 
       - run: pnpm --filter termenbox-client run build
 
-      - run: pnpm --filter termenbox-client run test
-
       - name: Status model harness self-tests (no browser, no server)
         run: |
           node packages/client/e2e/status-invariants.selftest.mjs
@@ -427,6 +425,59 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: client-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
+  # The client unit tests, apart from `client` so that its typecheck and build do not wait on them. vitest's --shard cuts
+  # the whole list of test files into as many parts as the matrix has legs, so the legs together run every file.
+  client-test:
+    name: Client (unit tests, ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [changes, tenon]
+    # Also on a server-only change: the client's unit tests read fixtures the server writes (secure vectors, the status frame).
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' || needs.changes.outputs.media == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      - if: hashFiles('.github/actions/tenon-wasm/action.yaml') != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tenon-pkg
+          path: packages/tenon/pkg
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter termenbox-client exec vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: client-test-${{ strategy.job-index }}
           status: ${{ job.status }}
           results: 'true'
 
@@ -2065,7 +2116,7 @@ jobs:
   cache-prune:
     # no-key-check: runs on a push event only (its if:), after the code is merged, with the job's own read-only GITHUB_TOKEN scoped to actions: write
     name: Prune old caches
-    needs: [rust-lint, rust-build, rust-test, static, client, e2e]
+    needs: [rust-lint, rust-build, rust-test, static, client, client-test, e2e]
     if: github.event.client_payload.event == 'push' && always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2113,8 +2164,8 @@ jobs:
   media-stale:
     # no-key-check: runs on a push event only (its if:), after the code is merged; the issues token is read-only
     name: Re-render stale media
-    needs: [changes, client]
-    if: github.event.client_payload.event == 'push' && needs.changes.outputs.media == 'true' && needs.client.result == 'success'
+    needs: [changes, client, client-test]
+    if: github.event.client_payload.event == 'push' && needs.changes.outputs.media == 'true' && needs.client.result == 'success' && needs.client-test.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2237,7 +2288,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() && inputs.repeat-script == '' }}
-    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
+    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, client-test, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2265,7 +2316,7 @@ jobs:
                   or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
                   or (name in ("tmux", "installer", "e2e-static") and not server and not installer)
               )
-              allowed = result == "skipped" and ((out.get("code") == "false" and not (name == "client" and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
+              allowed = result == "skipped" and ((out.get("code") == "false" and not (name in ("client", "client-test") and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
               if not allowed:
                   bad.append(name + ": " + result)
           print("code=%s scripted=%s media=%s server=%s client=%s installer=%s smoke=%s" % (out.get("code"), out.get("scripted"), out.get("media"), out.get("server"), out.get("client"), out.get("installer"), out.get("smoke")))
