@@ -23,7 +23,7 @@ export const median = (xs) => {
  *  and `jobs` the REST jobs of it (name, conclusion, created_at, started_at, completed_at). */
 export function reading(run) {
   const ran = (run.jobs ?? []).filter((j) => j.conclusion !== 'skipped' && j.started_at && j.completed_at);
-  if (!ran.some((j) => j.name.startsWith('Static binary'))) return null;
+  if (!ran.some((j) => j.name === 'Rust (release build)')) return null;
   const at = (s) => Date.parse(s);
   return {
     wallMin: (at(run.updatedAt) - at(run.createdAt)) / 60e3,

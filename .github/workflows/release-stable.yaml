@@ -183,9 +183,11 @@ jobs:
           # Only a run of main counts (the sha input also tests a change to the workflow from a ci-repo branch).
           runs() { gh run list --workflow ci.yaml --event workflow_dispatch --branch main -L 60 --json databaseId,displayTitle,createdAt,status,conclusion \
             --jq "[.[] | select(.displayTitle | endswith(\" · $SHA\"))]"; }
-          if [ "$(runs | jq '[.[] | select(.conclusion == "success")] | length')" -gt 0 ]; then
-            echo "a full run of $SHA already passed"; exit 0
-          fi
+          # A successful run counts only when its `CI result` job did: a repeat-script run succeeds with that job skipped.
+          full() { [ "$(gh run view "$1" --json jobs --jq '[.jobs[] | select(.name == "CI result" and .conclusion == "success")] | length')" -gt 0 ]; }
+          for id in $(runs | jq -r '.[] | select(.conclusion == "success") | .databaseId'); do
+            if full "$id"; then echo "a full run of $SHA already passed"; exit 0; fi
+          done
           # A red full run of this commit stops the release: the fix is a new commit, and this job does not start a second run
           # of the same commit that could pass by chance.
           red=$(runs | jq -r '[.[] | select(.conclusion == "failure" or .conclusion == "timed_out")][0].databaseId // empty')
@@ -204,6 +206,7 @@ jobs:
           [ -n "$id" ] || { echo "the full run did not start"; exit 1; }
           # A slow refresh: a watch at the default 3 s costs about a thousand API calls an hour, the limit of this token.
           gh run watch "$id" -i 30 --exit-status >/dev/null || { echo "the full run of $SHA is red or was cancelled (run $id): a stable release needs a new commit with a green full run"; exit 1; }
+          full "$id" || { echo "run $id of $SHA was not a full run: run the release again"; exit 1; }
 
   # The build, signature and publish steps of the release.
   release:

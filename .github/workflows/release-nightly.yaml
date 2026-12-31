@@ -1,8 +1,9 @@
 name: Release (nightly)
 
-# One nightly a day, at 00:00 UTC, from the newest develop commit whose `ci` status is green. It never builds a red
-# head: the commit comes from a green status, not from the branch tip. (A run of this repo's CI names no source commit,
-# so the nightly does not follow it; the cron is the only trigger.)
+# One nightly a day, at 00:00 UTC, from the newest develop commit whose `ci` status is green and on which the full set
+# ran: it has a green `ci-full` status (posted by a queue landing), or a green manual run of ci.yaml on main (the daily run
+# is one). A push runs a smoke set, so its `ci` alone is not enough. It never builds a red head: the commit comes from
+# these, not from the branch tip. The cron is the only trigger.
 # Tag vYYYY.MM.DD-nightly (-nightly.N for the Nth of a day), manifest version X.Y.Z-nightly.YYYYMMDD (.N), signed by the
 # nightly key `n1` from the `nightly` environment. Keeps 14 days of nightlies, never the one channel-nightly
 # points at. Run by hand it is a dry run unless `publish` is ticked.
@@ -80,9 +81,20 @@ jobs:
           EVENT: ${{ (github.event.client_payload.event || github.event_name) }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
         run: |
-          sha=""; for c in $(gh api "repos/termenbox/termenbox-source/commits?sha=develop&per_page=30" --jq '.[].sha'); do
-          n="$(gh api "repos/termenbox/termenbox-source/commits/$c/status" --jq '[.statuses[]|select(.context=="ci" and .state=="success")]|length')"
-          if [ "${n:-0}" -gt 0 ]; then sha="$c"; break; fi
+          # The manual runs of ci.yaml on main; a title names the source commit (ci.yaml run-name). Unreadable reads as none.
+          runs="$(GH_TOKEN="$CI_TOKEN" gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yaml --event workflow_dispatch --branch main -L 100 --json databaseId,displayTitle,createdAt,status,conclusion)" || runs='[]'
+          # The newest run of the commit decides, and its `CI result` job is the verdict.
+          full_run() {
+            id="$(jq -r --arg t "CI · manual · $1" '[.[]|select(.displayTitle==$t)]|sort_by(.createdAt)|last|select(.status=="completed" and .conclusion=="success")|.databaseId' <<<"$runs")"
+            [ -n "$id" ] || return 1
+            ok="$(GH_TOKEN="$CI_TOKEN" gh run view "$id" -R "$GITHUB_REPOSITORY" --json jobs --jq '[.jobs[]|select(.name=="CI result" and .conclusion=="success")]|length')" || return 1
+            [ "${ok:-0}" -gt 0 ]
+          }
+          sha=""; for c in $(gh api "repos/termenbox/termenbox-source/commits?sha=develop&per_page=100" --jq '.[].sha'); do
+            green=" $(gh api "repos/termenbox/termenbox-source/commits/$c/status" --jq '[.statuses[]|select(.state=="success")|.context]|join(" ")') "
+            case "$green" in *" ci "*) ;; *) continue ;; esac
+            case "$green" in *" ci-full "*) sha="$c"; break ;; esac
+            if full_run "$c"; then sha="$c"; break; fi
           done
           [ -n "$sha" ] || { echo "::notice::no green CI run on develop; nothing to release"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
           git merge-base --is-ancestor "$sha" origin/develop || { echo "::notice::$sha is not on develop; nothing to release"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }

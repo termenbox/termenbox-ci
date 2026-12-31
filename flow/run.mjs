@@ -15,7 +15,8 @@ import { ciApi } from './api.mjs';
 import { SOURCE_URL, bareClone, git } from './git.mjs';
 
 const SOURCE = 'termenbox/termenbox-source';
-const CONTEXTS = ['ci', 'go-getter', 'docs'];
+// `ci-quick` is what a pull request push posts in place of `ci`; the base branch's rules say what it is good for
+const CONTEXTS = ['ci', 'ci-quick', 'go-getter', 'docs'];
 // the weekly scorecard and the walkthrough jobs of this repo open pull requests as this app, on these branches
 const DOCS_APP = 'termenbox-ci-publisher[bot]';
 const DOCS_BRANCH = /^docs\/(scorecard-\d{4}-\d{2}-\d{2}|media-\d+)$/;

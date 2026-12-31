@@ -22,6 +22,7 @@ function go(runs, watchRc = 0) {
 case "$1 $2" in
   "run list") while [ $# -gt 0 ]; do [ "$1" = --jq ] && { expr=$2; break; }; shift; done; printf '%s' "$RUNS_JSON" | jq -c "$expr" ;;
   "workflow run") echo started >> "$LOG" ;;
+  "run view") id=$3; while [ $# -gt 0 ]; do [ "$1" = --jq ] && { expr=$2; break; }; shift; done; printf '%s' "$RUNS_JSON" | jq -c --argjson id "$id" '{jobs:[{name:"CI result",conclusion:([.[]|select(.databaseId==$id)][0].result // "success")}]}' | jq -r "$expr" ;;
   "run watch") echo "watch $3" >> "$LOG"; exit ${watchRc} ;;
 esac
 `);
@@ -59,6 +60,27 @@ test('a run of another commit does not count, and no run found after the start f
   const r = go([run(4, OTHER, 'completed', 'success')]);
   assert.equal(r.rc, 1);
   assert.equal(r.log, 'started\n');
+});
+
+// a repeat-script run is a manual run of the commit that succeeds with `CI result` skipped: it is not a full run
+const repeat = (id, status, conclusion) => ({ ...run(id, SHA, status, conclusion), result: 'skipped' });
+
+test('a successful run whose CI result job was skipped does not count: a full run is started', () => {
+  const r = go([repeat(5, 'completed', 'success')]);
+  assert.equal(r.log, 'started\n');
+  assert.doesNotMatch(r.out, /already passed/);
+});
+
+test('a full green run beside such a run passes', () => {
+  const r = go([repeat(5, 'completed', 'success'), run(6, SHA, 'completed', 'success')]);
+  assert.equal(r.rc, 0);
+  assert.equal(r.log, '');
+});
+
+test('a waited-for run that turns out not to be a full run fails the job', () => {
+  const r = go([repeat(7, 'in_progress', null)]);
+  assert.equal(r.rc, 1);
+  assert.match(r.out, /not a full run/);
 });
 
 test('only runs of main are read, and the watch is slow', () => {

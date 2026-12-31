@@ -46,6 +46,9 @@ concurrency:
 # Caches (Swatinem/rust-cache) are written only by pushes to master/develop (save-if). A PR restores from its base
 # branch and never writes, so PR branches cannot evict the 10 GB budget that master/develop caches live in.
 #
+# A pull request push runs the quick set (build, lint, unit tests, security checks) and posts `ci-quick`, never `ci`: no
+# pages, browser, end-to-end, static binary or installer job. Pushes to master/develop, manual and daily runs post `ci`.
+#
 # Job graph (the critical path is rust-build -> e2e / browsers-real; lint and tests run beside it, not before it):
 #   changes                                       (what the pull request touches: docs only skips every job, server-only skips `browsers`)
 #   tenon -> client, client-test, pages, browsers (the generated Tenon module, built once and passed on as an artifact)
@@ -95,7 +98,7 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           sha: ${{ github.event.client_payload.sha }}
-          context: ci
+          context: ${{ github.event.client_payload.event == 'pull_request' && 'ci-quick' || 'ci' }}
           state: pending
           description: running
 
@@ -191,6 +194,7 @@ jobs:
             fi
             tee -a "$GITHUB_OUTPUT" < scope.txt
             echo 'smoke=false' | tee -a "$GITHUB_OUTPUT"
+            # The browser and binary jobs are left out of every pull request run (their `if`), so these lists skip nothing there now.
             # A pull request runs one desktop and one phone size, not every size: Chromium at 1440x900, WebKit (the proxy for
             # iOS Safari 16.4+) at 1440x900 and on the phone, only when the client changed, and the real server on Chromium
             # and the WebKit phone. The 1024x768 legs, the WebKit desktop real-server leg and Firefox run on the daily run. An empty lookup counts as a client change.
@@ -652,7 +656,7 @@ jobs:
   rust-build:
     name: Rust (release build)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.client != 'false')
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.client != 'false') && (github.event.client_payload.event != 'pull_request' || needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -896,7 +900,7 @@ jobs:
   pages:
     name: Client pages for the browser jobs
     needs: [changes, tenon]
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.smoke != 'true' || needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.smoke != 'true' || needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -1019,7 +1023,7 @@ jobs:
   e2e:
     name: Browser end-to-end and resource gates (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, rust-build, pages, browser-host]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1114,7 +1118,7 @@ jobs:
   decision-speed:
     name: Decision view speed meter (report only)
     needs: [changes, rust-build, pages]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -1192,7 +1196,7 @@ jobs:
   browsers:
     name: Browser matrix (${{ matrix.engine }}, ${{ matrix.runs }})
     needs: [changes, tenon]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.scripted == 'true')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.scripted == 'true') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -1295,7 +1299,7 @@ jobs:
   browsers-real:
     name: Browser matrix, real server (${{ matrix.name }})
     needs: [changes, rust-build, static, pages]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -1490,7 +1494,7 @@ jobs:
   static:
     name: Static binary (${{ matrix.arch }})
     needs: changes
-    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.smoke != 'true') && github.event.client_payload.event != 'pull_request'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -1610,7 +1614,7 @@ jobs:
   e2e-static:
     name: Browser end-to-end with the static binary
     needs: [changes, static, pages]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -1673,7 +1677,7 @@ jobs:
   installer:
     name: Native installer (${{ matrix.image }}, ${{ matrix.mode }})
     needs: [changes, static]
-    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false')
+    if: inputs.repeat-script == '' && (needs.changes.outputs.server != 'false' || needs.changes.outputs.installer != 'false') && github.event.client_payload.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -2299,11 +2303,13 @@ jobs:
       - name: Fail unless every job succeeded or was rightly skipped
         env:
           NEEDS: ${{ toJSON(needs) }}
+          QUICK: ${{ github.event.client_payload.event == 'pull_request' }}
         run: |
           echo "$NEEDS" | python3 -c '
-          import json, sys
+          import json, os, sys
           needs = json.load(sys.stdin)
           out = needs["changes"]["outputs"]
+          quick = os.environ.get("QUICK") == "true"
           bad = []
           for name, job in needs.items():
               result = job["result"]
@@ -2316,7 +2322,9 @@ jobs:
                   or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
                   or (name in ("tmux", "installer", "e2e-static") and not server and not installer)
               )
-              allowed = result == "skipped" and ((out.get("code") == "false" and not (name in ("client", "client-test") and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
+              # a pull request push runs the quick set: no browser, binary or installer job, and no server build for a client change
+              left_out = quick and (name in ("pages", "e2e", "browsers", "browsers-real", "static", "e2e-static", "installer") or (name == "rust-build" and not server))
+              allowed = result == "skipped" and (left_out or (out.get("code") == "false" and not (name in ("client", "client-test") and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
               if not allowed:
                   bad.append(name + ": " + result)
           print("code=%s scripted=%s media=%s server=%s client=%s installer=%s smoke=%s" % (out.get("code"), out.get("scripted"), out.get("media"), out.get("server"), out.get("client"), out.get("installer"), out.get("smoke")))
@@ -2345,7 +2353,7 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
           sha: ${{ github.event.client_payload.sha }}
-          context: ci
+          context: ${{ github.event.client_payload.event == 'pull_request' && 'ci-quick' || 'ci' }}
           state: ${{ job.status == 'success' && 'success' || 'failure' }}
           description: "${{ needs.changes.outputs.update_smoke == 'true' && 'update-smoke: ' || '' }}${{ steps.finish.outputs.summary || 'ci result' }}"
 

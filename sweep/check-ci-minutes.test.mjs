@@ -16,7 +16,7 @@ const run = ({ jobs = 10, mins = 5, wait = 10, wall = 360, code = true } = {}) =
   createdAt: iso(0),
   updatedAt: iso(wall),
   jobs: [
-    ...(code ? [{ name: 'Static binary (x86_64)', conclusion: 'success', created_at: iso(5), started_at: iso(5 + wait), completed_at: iso(5 + wait + mins * 60) }] : []),
+    ...(code ? [{ name: 'Rust (release build)', conclusion: 'success', created_at: iso(5), started_at: iso(5 + wait), completed_at: iso(5 + wait + mins * 60) }] : []),
     ...Array.from({ length: jobs - 1 }, (_, i) => ({ name: `job ${i}`, conclusion: 'success', created_at: iso(5), started_at: iso(5 + wait), completed_at: iso(5 + wait + mins * 60) })),
     { name: 'after needs', conclusion: 'success', created_at: iso(200), started_at: iso(200 + wait), completed_at: iso(200 + wait + mins * 60) },
     { name: 'skipped one', conclusion: 'skipped', started_at: null, completed_at: null },
