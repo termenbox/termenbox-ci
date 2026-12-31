@@ -2051,9 +2051,11 @@ jobs:
 
       - name: Keep the newest entry of every cache group
         run: |
-          for g in rust-lint rust-ci rust-test static-x86_64 static-aarch64; do
+          for g in rust-lint rust-ci rust-test static-x86_64 static-aarch64 browser-host tenon-parity tenon-browser-bench; do
             .github/scripts/prune-caches.sh "v0-rust-$g-" 1
           done
+          # Two: the runner and the CI image save the module's toolchain output under one key.
+          .github/scripts/prune-caches.sh v0-rust-tenon-wasm- 2
           .github/scripts/prune-caches.sh server-bin-ci- 2
           for g in static-x86_64 static-aarch64; do
             .github/scripts/prune-caches.sh "apt-$g-" 1
