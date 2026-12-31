@@ -46,7 +46,7 @@ export function plan(event, p) {
     if (!pr || !["opened", "synchronize", "reopened", "ready_for_review"].includes(p.action)) return null;
     if (!isSource(pr.head.repo)) return null; // never a fork
     if (!BRANCHES.includes(pr.base.ref)) return null;
-    // A draft starts nothing (the owner, 2026-12-25; decision 0345): marking it ready starts the full set, and so does each push after that.
+    // A draft starts nothing (the owner, 2026-12-25; decision 0345): marking it ready starts the quick set, and so does each push after that.
     if (pr.draft === true) return null;
     // before is the head the push replaced, so ci can tell an update of the base from a change of the pull request (ci.yaml, update-smoke)
     const before = p.action === "synchronize" && /^[0-9a-f]{40}$/.test(p.before || "") ? p.before : "";
@@ -99,7 +99,7 @@ export function typesFor(cp, p) {
     return mayChangeImage(p) ? [...types, "source-image"] : types;
   }
   if (cp.event === "pull_request") {
-    // ready_for_review starts the full set once (source-ready), each push after it sends source-pushed (R171 2.1).
+    // ready_for_review starts the quick set once (source-ready), each push after it sends source-pushed (R171 2.1).
     return [cp.action === "ready_for_review" ? "source-ready" : "source-pushed"];
   }
   return ["source-comment"];
