@@ -1887,9 +1887,9 @@ jobs:
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.LOG_OPEN_KEY }}
 
-  # The free binary holds no EE code: the five proofs of scripts/check-free-binary.mjs.
+  # The free binary holds no EE code: the proofs of scripts/check-free-binary.mjs (`frame` is in `frame-proof`).
   # `tree` and `markers` read the sources, `scan` the built binaries (the EE one must hold the markers, so a scan that
-  # finds nothing anywhere cannot pass), `frame` the unsupported-frame test. A branch from before the split has neither the
+  # finds nothing anywhere cannot pass). A branch from before the split has neither the
   # script nor the EE package, and each step then says so and passes.
   edition-proofs:
     name: Free binary holds no EE code
