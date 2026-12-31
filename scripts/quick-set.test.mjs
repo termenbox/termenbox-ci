@@ -17,7 +17,7 @@ const when = (name) => job(name).match(/\n    if: (.*)\n/)?.[1] ?? "";
 const PR = "github.event.client_payload.event != 'pull_request'";
 const LEFT_OUT = ["pages", "e2e", "decision-speed", "browsers", "browsers-real", "static", "e2e-static", "installer"];
 for (const name of LEFT_OUT) assert.ok(when(name).endsWith(` && ${PR}`), `${name} is left out of a pull request run`);
-for (const name of ["client", "client-test", "native", "android", "browser-host", "rust-lint", "rust-test", "edition-proofs", "security-surface", "supply-chain", "sbom", "commit-ids", "go-getter"])
+for (const name of ["client", "client-test", "native", "android", "browser-host", "rust-lint", "rust-test", "edition-proofs", "frame-proof", "security-surface", "supply-chain", "sbom", "commit-ids", "go-getter"])
   assert.ok(!when(name).includes(PR), `${name} stays in the quick set`);
 // The server binary of a pull request is read by the edition proofs only, which run for a server change.
 assert.ok(when("rust-build").endsWith(` && (${PR} || needs.changes.outputs.server != 'false')`));
@@ -47,7 +47,7 @@ const skips = LEFT_OUT.filter((n) => names.includes(n));
 assert.ok(green(true, skips), "a quick run is green without the jobs it leaves out");
 assert.ok(green(true, [...skips, "rust-build"], { server: "false" }), "a client-only quick run builds no server");
 assert.ok(!green(true, [...skips, "rust-build"]), "a quick run of a server change builds it");
-for (const n of ["client-test", "rust-test", "browser-host", "security-surface", "edition-proofs"])
+for (const n of ["client-test", "rust-test", "browser-host", "security-surface", "edition-proofs", "frame-proof"])
   assert.ok(!green(true, [...skips, n]), `a quick run does not excuse ${n}`);
 for (const n of skips) assert.ok(!green(false, [n]), `a full run does not excuse ${n}`);
 console.log("quick-set: ok");

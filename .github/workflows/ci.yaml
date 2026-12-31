@@ -1887,13 +1887,75 @@ jobs:
             ${{ secrets.REPORTER_APP_KEY }}
             ${{ secrets.LOG_OPEN_KEY }}
 
-  # The free binary holds no EE code: the five proofs of scripts/check-free-binary.mjs.
+  # The free binary holds no EE code: the proofs of scripts/check-free-binary.mjs (`frame` is in `frame-proof`).
   # `tree` and `markers` read the sources, `scan` the built binaries (the EE one must hold the markers, so a scan that
-  # finds nothing anywhere cannot pass), `frame` the unsupported-frame test. A branch from before the split has neither the
+  # finds nothing anywhere cannot pass). A branch from before the split has neither the
   # script nor the EE package, and each step then says so and passes.
   edition-proofs:
     name: Free binary holds no EE code
     needs: [changes, rust-build]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: target/ci
+
+      - name: The free package does not depend on the EE crate
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs tree
+
+      - name: Every marker is in the EE sources and in no free crate
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs markers
+
+      - name: The free binary holds no marker
+        if: hashFiles('scripts/check-free-binary.mjs') != ''
+        run: node scripts/check-free-binary.mjs scan target/ci/termenbox-server
+
+      - name: The EE binary holds the markers
+        if: hashFiles('scripts/check-free-binary.mjs', 'packages/server-ee/Cargo.toml') != ''
+        run: node scripts/check-free-binary.mjs scan --expect target/ci/termenbox-server-ee
+
+      - name: Binary sizes of both editions (a meter, not a gate)
+        if: hashFiles('packages/server-ee/Cargo.toml') != ''
+        run: |
+          for b in termenbox-server termenbox-server-ee; do
+            echo "$b $(stat -c %s "target/ci/$b") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: edition-proofs-${{ strategy.job-index }}
+          status: ${{ job.status }}
+
+  # The frame proof builds the server with `cargo test` and reads no built binary, so it does not wait for `rust-build`.
+  frame-proof:
+    name: Free server answers an unknown frame
+    needs: [changes]
     if: inputs.repeat-script == '' && (needs.changes.outputs.code == 'true' && needs.changes.outputs.server != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1924,36 +1986,6 @@ jobs:
           shared-key: rust-test-opt
           save-if: false
 
-      # After the cache: on a partial key match (any Cargo.lock change) rust-cache pre-cleans target/, deleting every
-      # file under target/ci, so binaries downloaded before it are gone and the scan fails on a missing file.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: termenbox-server
-          path: target/ci
-
-      - name: The free package does not depend on the EE crate
-        if: hashFiles('scripts/check-free-binary.mjs') != ''
-        run: node scripts/check-free-binary.mjs tree
-
-      - name: Every marker is in the EE sources and in no free crate
-        if: hashFiles('scripts/check-free-binary.mjs') != ''
-        run: node scripts/check-free-binary.mjs markers
-
-      - name: The free binary holds no marker
-        if: hashFiles('scripts/check-free-binary.mjs') != ''
-        run: node scripts/check-free-binary.mjs scan target/ci/termenbox-server
-
-      - name: The EE binary holds the markers
-        if: hashFiles('scripts/check-free-binary.mjs', 'packages/server-ee/Cargo.toml') != ''
-        run: node scripts/check-free-binary.mjs scan --expect target/ci/termenbox-server-ee
-
-      - name: Binary sizes of both editions (a meter, not a gate)
-        if: hashFiles('packages/server-ee/Cargo.toml') != ''
-        run: |
-          for b in termenbox-server termenbox-server-ee; do
-            echo "$b $(stat -c %s "target/ci/$b") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-
       - name: The free server answers an unsupported frame
         if: hashFiles('scripts/check-free-binary.mjs') != ''
         run: node scripts/check-free-binary.mjs frame
@@ -1962,7 +1994,7 @@ jobs:
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
-          name: edition-proofs-${{ strategy.job-index }}
+          name: frame-proof-${{ strategy.job-index }}
           status: ${{ job.status }}
 
   # Supply chain (plan step C.5): `cargo deny` for advisories and the
@@ -2297,7 +2329,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() && inputs.repeat-script == '' }}
-    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, client-test, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
+    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, client-test, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, frame-proof, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2323,7 +2355,7 @@ jobs:
               smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer")
               server, client, installer = out.get("server") != "false", out.get("client") != "false", out.get("installer") != "false"
               scoped = (
-                  (name in ("rust-lint", "rust-test", "edition-proofs") and not server)
+                  (name in ("rust-lint", "rust-test", "edition-proofs", "frame-proof") and not server)
                   or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
                   or (name in ("tmux", "installer", "e2e-static") and not server and not installer)
               )
