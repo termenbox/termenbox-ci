@@ -12,7 +12,7 @@ on:
     types: [source-ready]
   # only runs on main, which no pull request or comment can start, carry a source head
   workflow_run:
-    workflows: [CI, go-getter checks]
+    workflows: [CI]
     types: [completed]
     branches: [main]
   schedule:
