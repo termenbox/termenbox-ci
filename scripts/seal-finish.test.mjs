@@ -359,6 +359,7 @@ const LOUD = {
   "fixed text, commit ids, versions and public addresses": [
     "ci-daily :: dispatch :: Dispatch ci.yaml on the head of develop", "ci-image :: gate :: g", "ci-image :: ci :: Say when the digest moved",
     "ci-shuffle :: seeds :: pick", "ci :: changes :: Matrices", "ci :: ci :: docs",
+    "ci :: would-skip :: Report the jobs that had passed on the same inputs",
     ...BOTH("deploy-pages publish-wiki release-beta release-freeze release-resign release-stable", "approve", 'echo "approved"'),
     "deploy-pages :: deploy :: Find the commit of the release tag", "deploy-pages :: deploy :: Give the deploy ref check the master and the tag the checkout fetched",
     "deploy-pages :: verify-origin :: Read the origin", "release-build :: verify-origin :: Read the origin",

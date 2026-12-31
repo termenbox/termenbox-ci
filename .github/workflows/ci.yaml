@@ -59,6 +59,7 @@ concurrency:
 #   static (x86_64, aarch64) -> e2e-static (+ pages), installer
 #   go-getter -> go-getter-report                 (the `go-getter` commit status; beside everything, not in `ci`)
 #   ci                                            (single result for branch protection)
+#   would-skip                                    (after `ci`; a report of what had passed before, gates nothing)
 
 jobs:
   # Decides which jobs a pull request needs, from the paths it changes (.github/scripts/ci-scope.sh holds the lists).
@@ -2233,6 +2234,59 @@ jobs:
           context: go-getter
           state: ${{ needs.go-getter.result == 'success' && 'success' || 'failure' }}
           description: ${{ needs.go-getter.outputs.fail || 'go-getter checks' }}
+
+  # Report only, nothing is skipped: which jobs of this run had passed before on the same inputs, and a record of what
+  # passed now (scripts/would-skip.mjs). It runs no code of the source and reads only its tree hash, through the API.
+  would-skip:
+    name: Would-skip report
+    needs: [changes, ci, decision-speed]
+    if: ${{ !cancelled() && github.event_name == 'repository_dispatch' && inputs.repeat-script == '' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            scripts/would-skip.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Token to read the source's tree hash
+        id: source-token
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+          permissions: '{"contents":"read"}'
+
+      # Prints job names, minutes and results, which the run's own page shows.
+      - name: Report the jobs that had passed on the same inputs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE: termenbox/termenbox-source
+          SHA: ${{ github.event.client_payload.sha }}
+          EVENT: ${{ github.event.client_payload.event }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/would-skip.mjs
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: would-skip-${{ strategy.job-index }}
+          status: ${{ job.status }}
 
   ci:
     name: CI result
