@@ -1791,6 +1791,9 @@ jobs:
           node scripts/check-security-surface.mjs
           # A source ref from before the protected install has no such test.
           if [ -f scripts/install-protection.test.mjs ]; then node --test scripts/install-protection.test.mjs; fi
+          # The secret broker's mailbox Worker and meter readings, on a source ref that has them.
+          if [ -f packages/mailbox/test/core.test.mjs ]; then node --test packages/mailbox/test/core.test.mjs; fi
+          if [ -f scripts/secret-broker-readings.test.mjs ]; then node --test scripts/secret-broker-readings.test.mjs; fi
 
       # The comment text is written here and posted by the `security-surface-comment` job, which runs no source code.
       - name: Write the comment when an edge path changed
