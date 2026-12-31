@@ -20,6 +20,7 @@ assert.equal(tests.match(/\n      matrix:\n((?:        .*\n)+)/)[1].trim().split
 const runs = ci.match(/^.*(?:vitest run --shard|termenbox-client run test\b).*$/gm);
 assert.deepEqual(runs, ["      - run: pnpm --filter termenbox-client exec vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}"]);
 assert.ok(tests.includes(runs[0]), "the run is in the client-test job");
+assert.match(tests, /\n          results: 'true'\n/, "vitest failures are reported by name");
 
 // It runs whenever the client job does.
 const when = (name) => job(name).match(/\n    if: (.*)\n/)[1];
@@ -29,5 +30,6 @@ assert.equal(when("client-test"), when("client"));
 assert.match(job("ci"), /\n    needs: \[[^\]]*\bclient, client-test,/);
 assert.match(job("ci"), /name in \("client", "client-test"\) and out\.get\("media"\) != "false"/);
 assert.match(job("media-stale"), /needs\.client-test\.result == 'success'/);
+assert.match(job("cache-prune"), /\n    needs: \[[^\]]*\bclient-test,/);
 
 console.log("client-test-job: ok");

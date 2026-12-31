@@ -2116,7 +2116,7 @@ jobs:
   cache-prune:
     # no-key-check: runs on a push event only (its if:), after the code is merged, with the job's own read-only GITHUB_TOKEN scoped to actions: write
     name: Prune old caches
-    needs: [rust-lint, rust-build, rust-test, static, client, e2e]
+    needs: [rust-lint, rust-build, rust-test, static, client, client-test, e2e]
     if: github.event.client_payload.event == 'push' && always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
