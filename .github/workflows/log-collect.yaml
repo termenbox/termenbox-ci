@@ -18,6 +18,7 @@ on:
       - 'Build CI Image'
       - 'Build the source'
       - 'CI'
+      - 'Check'
       - 'CI report'
       - 'CI shuffled'
       - 'Check Deploy Token Scope'
