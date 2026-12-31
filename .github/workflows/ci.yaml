@@ -669,7 +669,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: rust-test
+          shared-key: rust-test-opt
           save-if: ${{ github.event.client_payload.event == 'push' }}
 
       - name: Check the quarantine list
@@ -764,7 +764,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.list.outputs.count != '0'
         with:
-          shared-key: rust-test
+          shared-key: rust-test-opt
           save-if: 'false'
 
       # The SSH crate's tests drive real sshd hosts (source scripts/ssh-fixture.sh); a ref without the script has none.
