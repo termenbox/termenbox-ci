@@ -63,7 +63,6 @@ on:
       - 'Tenon parity'
       - 'Tenon phone build'
       - 'Transcript bench'
-      - 'go-getter checks'
       - 'leak-test'
 
 permissions:

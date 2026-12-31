@@ -20,7 +20,7 @@ const repo = { full_name: "termenbox/termenbox-source" };
 const A = "a".repeat(40), B = "b".repeat(40), Z = "0".repeat(40);
 const prOn = (base, action = "synchronize", draft = false) => ({ repository: repo, action, pull_request: { number: 7, draft, head: { sha: A, repo }, base: { sha: B, ref: base } } });
 const review = (label) => ({ number: 7, labels: [{ name: label }] });
-const PUSHED = ["ci", "go-getter-checks"];
+const PUSHED = ["ci"];
 const files = (...f) => [{ added: [], modified: f, removed: [] }];
 
 const rows = [
