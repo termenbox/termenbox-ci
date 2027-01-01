@@ -184,6 +184,48 @@ jobs:
       sha: ${{ needs.select.outputs.sha }}
       version: ${{ needs.select.outputs.version }}
 
+  # The desktop apps carry the web client inside them. Once the nightly has published, this job starts a desktop_only
+  # build of termenbox-native-ci (Windows and Linux, no phone apps) at the same commit, which refreshes that repo's
+  # channel-nightly downloads. It holds only the dispatcher app's key, minted for actions write on that one repository. It
+  # never turns the release red: a skipped or failed start is written to the run's summary.
+  desktop:
+    name: Desktop nightly
+    needs: [select, release]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.run == 'true' && needs.select.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Token for the wrapper repo (actions write)
+        id: native
+        if: needs.release.result == 'success'
+        continue-on-error: true
+        uses: termenbox/termenbox-ci/.github/actions/app-token@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          app-id: ${{ secrets.DISPATCHER_APP_ID }}
+          app-key: ${{ secrets.DISPATCHER_APP_KEY }}
+          repository: termenbox/termenbox-native-ci
+          permissions: '{"actions":"write"}'
+      - name: Start the desktop build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.native.outputs.token }}
+          RELEASE: ${{ needs.release.result }}
+          VERSION: ${{ needs.select.outputs.version }}
+          SHA: ${{ needs.select.outputs.sha }}
+        run: |
+          note() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          [ "$RELEASE" = success ] || { note "No desktop build: the release finished $RELEASE."; exit 0; }
+          printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[1-9][0-9]*(\.[1-9][0-9]*)?$' || { note "No desktop build: $VERSION is not a version the apps take."; exit 0; }
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { note "No desktop build: no release commit."; exit 0; }
+          [ -n "$GH_TOKEN" ] || { note "No desktop build: no token for termenbox-native-ci (the dispatcher app needs actions write there)."; exit 0; }
+          tag="wrapper-$VERSION"
+          if gh workflow run build.yaml -R termenbox/termenbox-native-ci -f sha="$SHA" -f tag="$tag" -f channel=nightly -f desktop_only=true; then
+            note "Desktop build started in termenbox-native-ci: tag $tag, commit $SHA."
+          else
+            note "The desktop build did not start (tag $tag): start it by hand with the same inputs."
+          fi
+
   prune:
     name: Prune old nightlies
     needs: [select, release]
