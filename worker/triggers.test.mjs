@@ -3,7 +3,8 @@
 // type in `on.repository_dispatch.types`. Adding a trigger means changing the Worker, a workflow and this table together.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { plan, typesFor } from "./index.js";
+import { generateKeyPairSync } from "node:crypto";
+import worker, { plan, typesFor, PROBE_TYPE } from "./index.js";
 
 const dir = new URL("../.github/workflows/", import.meta.url);
 const listens = {};
@@ -55,6 +56,20 @@ assert.equal(plan("pull_request", prOn("feature/x")), null);
 for (const action of ["opened", "synchronize", "reopened"]) assert.equal(plan("pull_request", prOn("develop", action, true)), null, `a draft ${action}`);
 // the action reaches the workflow in the payload
 assert.equal(plan("pull_request", prOn("develop", "ready_for_review")).action, "ready_for_review");
+// the cron sends one dispatch, which starts the status probe and nothing else
+const sent = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  if (!String(url).endsWith("/dispatches")) return Response.json(String(url).endsWith("/access_tokens") ? { token: "t" } : { id: 1 }, { status: 201 });
+  sent.push(JSON.parse(init.body).event_type);
+  return new Response(null, { status: 204 });
+};
+const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+await worker.scheduled({}, { DISPATCHER_APP_ID: "1", DISPATCHER_APP_KEY: privateKey });
+globalThis.fetch = realFetch;
+assert.deepEqual(sent, [PROBE_TYPE]);
+assert.deepEqual(Object.keys(listens).filter((w) => listens[w].includes(PROBE_TYPE)), ["control-status-probe"]);
+produced.add(PROBE_TYPE);
 // a workflow that listens to a type nothing sends would never run
 for (const [w, types] of Object.entries(listens)) for (const t of types) assert.ok(produced.has(t), `${w} listens to ${t}, which no row produces`);
 // a workflow driven by a source push or pull request can be started by hand on a source commit, to test a change to the workflow itself
