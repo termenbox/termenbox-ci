@@ -3,12 +3,16 @@ name: Control plane status probe
 # result to a 90-day history and force-pushes it as the only commit of the `status` branch of this repo. The landing site's worker
 # serves that file as /status.json (cached 60 s, GitHub's raw host caches up to 5 minutes more; the page calls a probe older than
 # 30 minutes stale).
+# The 5-minute start comes from the cron of the webhook Worker (worker/), as a repository_dispatch: GitHub's scheduler ran the
+# schedule below only 2 to 6 times a day. The schedule stays as a fallback.
 # Two jobs. `probe` runs the probe script from the source repo and holds read access only; `publish` holds write access and
 # runs no source code: it checks the shape of the file `probe` hands over, then pushes it. Secrets: the reporter app key, used only
 # by the checkout step of `probe` to read the script (no later step sees it), and the GITHUB_TOKEN of this run.
 on:
   schedule:
     - cron: '*/5 * * * *'
+  repository_dispatch:
+    types: [status-probe]
   workflow_dispatch:
 permissions:
   contents: read

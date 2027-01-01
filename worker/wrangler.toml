@@ -2,3 +2,7 @@ name = "termenbox-ci-hook"
 main = "index.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
+
+# Starts the control plane status probe (index.js, scheduled).
+[triggers]
+crons = ["*/5 * * * *"]

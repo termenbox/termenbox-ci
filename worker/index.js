@@ -1,4 +1,5 @@
 // Receives the private repo's GitHub webhooks and starts the ci repo. Holds no source and spends no Actions minutes.
+// Its cron (wrangler.toml) also starts the control plane status probe, which GitHub's own scheduler runs only a few times a day.
 // Secrets (Worker secrets): WEBHOOK_SECRET (shared with the webhook), DISPATCHER_APP_ID and DISPATCHER_APP_KEY (the PKCS#8 key of
 // the dispatcher app, contents write on the ci repo only; a token of one hour is minted from them).
 // Only the sha, the base sha, the pull request number, the event kind, (for a tag) the tag name and (for a pull request push) the
@@ -105,7 +106,30 @@ export function typesFor(cp, p) {
   return ["source-comment"];
 }
 
+export const PROBE_TYPE = "status-probe";
+
+const dispatchToken = (env) =>
+  installationToken({ appId: env.DISPATCHER_APP_ID, pem: env.DISPATCHER_APP_KEY, repo: CI_REPO, permissions: { contents: "write" } });
+
+const dispatch = (token, event_type, client_payload) =>
+  fetch(`https://api.github.com/repos/${CI_REPO}/dispatches`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "termenbox-ci-hook",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ event_type, client_payload }),
+  });
+
 export default {
+  // a thrown error marks the cron invocation as failed in Cloudflare
+  async scheduled(_event, env) {
+    const res = await dispatch(await dispatchToken(env), PROBE_TYPE, {});
+    if (!res.ok) throw new Error(`dispatch failed: ${res.status}`);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") return new Response("ok");
@@ -123,21 +147,12 @@ export default {
     let failed = 0;
     let token;
     try {
-      token = await installationToken({ appId: env.DISPATCHER_APP_ID, pem: env.DISPATCHER_APP_KEY, repo: CI_REPO, permissions: { contents: "write" } });
+      token = await dispatchToken(env);
     } catch {
       return new Response("no dispatch token", { status: 502 });
     }
     for (const event_type of typesFor(client_payload, payload)) {
-      const res = await fetch(`https://api.github.com/repos/${CI_REPO}/dispatches`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          accept: "application/vnd.github+json",
-          "user-agent": "termenbox-ci-hook",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ event_type, client_payload }),
-      });
+      const res = await dispatch(token, event_type, client_payload);
       if (!res.ok) failed = res.status;
     }
     return new Response(failed ? `dispatch failed: ${failed}` : "dispatched", { status: failed ? 502 : 202 });
