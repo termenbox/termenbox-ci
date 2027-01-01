@@ -237,7 +237,7 @@ jobs:
   # The Android app carries the web client inside it, so a client change reaches phones only through a new APK. Once this
   # release has published, this job starts the APK build of termenbox-native-ci at the release commit, named after the
   # server version (v0.2.2 builds wrapper-0.2.2). It holds only the dispatcher app's key, minted for actions write on
-  # that one repository; the build there still waits for its own approval before it signs. It never turns the release
+  # that one repository; the build there signs in its own Environment, which has a branch policy and no reviewer. It never turns the release
   # red: a skipped or failed start is written to the run's summary.
   apk:
     name: Android APK

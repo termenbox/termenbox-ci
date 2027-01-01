@@ -186,7 +186,7 @@ jobs:
 
   # The desktop apps carry the web client inside them. Once the nightly has published, this job starts a desktop_only
   # build of termenbox-native-ci (Windows and Linux, no phone apps) at the same commit, which refreshes that repo's
-  # channel-nightly downloads. It holds only the dispatcher app's key, minted for actions write on that one repository. It
+  # channel-nightly downloads, unsigned and with no approval. This job holds only the dispatcher app's key, minted for actions write on that one repository. It
   # never turns the release red: a skipped or failed start is written to the run's summary.
   desktop:
     name: Desktop nightly
