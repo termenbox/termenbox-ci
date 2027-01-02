@@ -478,6 +478,10 @@ jobs:
 
       - run: pnpm --filter termenbox-client exec vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+      # The control service's tests import client code, so they run here, after the client's messages are compiled.
+      - if: matrix.shard == 1
+        run: pnpm --filter termenbox-control exec vitest run
+
       - if: always()
         id: finish
         uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
