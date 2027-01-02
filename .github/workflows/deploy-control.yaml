@@ -39,6 +39,8 @@ jobs:
           app-id: ${{ secrets.REPORTER_APP_ID }}
           app-key: ${{ secrets.REPORTER_APP_KEY }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
@@ -48,9 +50,9 @@ jobs:
       - name: Control plane tests
         run: |
           # The tests import client code, which needs the client's compiled messages.
-          pnpm install --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "pnpm install failed"; exit 1; }
-          pnpm --filter termenbox-client run i18n >/dev/null 2>&1 || { echo "message compile failed"; exit 1; }
-          pnpm --filter termenbox-control exec vitest run 2>&1 | tail -6
+          env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm install --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "pnpm install failed"; exit 1; }
+          env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm --filter termenbox-client run i18n >/dev/null 2>&1 || { echo "message compile failed"; exit 1; }
+          env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID pnpm --filter termenbox-control exec vitest run 2>&1 | tail -6
           test "${PIPESTATUS[0]}" -eq 0
       - name: Database and bucket exist
         working-directory: packages/control
