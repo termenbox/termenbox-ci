@@ -15,7 +15,7 @@ const job = (name) => {
 const when = (name) => job(name).match(/\n    if: (.*)\n/)?.[1] ?? "";
 
 const PR = "github.event.client_payload.event != 'pull_request'";
-const LEFT_OUT = ["pages", "e2e", "decision-speed", "browsers", "browsers-real", "static", "e2e-static", "installer"];
+const LEFT_OUT = ["pages", "e2e", "hook-trial", "decision-speed", "browsers", "browsers-real", "static", "e2e-static", "installer"];
 for (const name of LEFT_OUT) assert.ok(when(name).endsWith(` && ${PR}`), `${name} is left out of a pull request run`);
 for (const name of ["client", "client-test", "native", "android", "browser-host", "rust-lint", "rust-test", "edition-proofs", "frame-proof", "security-surface", "supply-chain", "sbom", "commit-ids", "go-getter"])
   assert.ok(!when(name).includes(PR), `${name} stays in the quick set`);

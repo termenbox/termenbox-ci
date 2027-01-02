@@ -60,6 +60,7 @@ concurrency:
 #   browsers                                      (scripted servers, no binary: builds its own pages and starts at once)
 #   pages                                         (the client and probe pages, built once beside rust-build)
 #   e2e, browsers-real        needs rust-build, pages (real server binary); e2e also browser-host (the device browser host binary)
+#   hook-trial                needs rust-build, pages (real server binary and a real, pinned Claude Code)
 #   static (x86_64, aarch64) -> e2e-static (+ pages), installer
 #   go-getter -> go-getter-report                 (the `go-getter` commit status; beside everything, not in `ci`)
 #   ci                                            (single result for branch protection)
@@ -1112,6 +1113,72 @@ jobs:
         uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
         with:
           name: e2e-${{ strategy.job-index }}-files
+
+  # The hook answer with nothing faked but the model (e2e/hook-trial.mjs in the source): a real Claude Code, pinned here, in a
+  # pane of the built server asks for a long command, and a browser reads it whole and answers. The model is a loopback
+  # stand-in, so no key and no cost. A source ref without the script runs nothing.
+  hook-trial:
+    name: Hook answer trial (real Claude Code)
+    needs: [changes, rust-build, pages]
+    if: inputs.repeat-script == '' && (needs.changes.outputs.smoke != 'true') && github.event.client_payload.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      fail: ${{ steps.finish.outputs.summary }}
+    steps:
+      - uses: termenbox/termenbox-ci/.github/actions/setup-quiet@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+
+      - uses: termenbox/termenbox-ci/.github/actions/checkout-private@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          sha: ${{ (github.event.client_payload.sha || inputs.sha) }}
+          app-id: ${{ secrets.REPORTER_APP_ID }}
+          app-key: ${{ secrets.REPORTER_APP_KEY }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: ${{ github.event.client_payload.event == 'push' && 'pnpm' || '' }}
+
+      - if: github.event.client_payload.event != 'push'
+        uses: ./.github/actions/pnpm-restore
+
+      - run: pnpm install --frozen-lockfile --filter termenbox-client --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: termenbox-server
+          path: bin
+
+      - run: chmod +x bin/termenbox-server*
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: client-pages
+          path: packages/client
+
+      # The version the hook's behaviour was measured with; move it on purpose.
+      - name: Install Claude Code
+        if: hashFiles('packages/client/e2e/hook-trial.mjs') != ''
+        run: npm install -g @anthropic-ai/claude-code@2.1.358
+
+      - name: Answer a held ask from a browser (e2e/hook-trial.mjs)
+        if: hashFiles('packages/client/e2e/hook-trial.mjs') != ''
+        working-directory: packages/client
+        env:
+          TERMENBOX_BIN: ${{ github.workspace }}/bin/termenbox-server
+        run: node e2e/hook-trial.mjs
+
+      - if: always()
+        id: finish
+        uses: termenbox/termenbox-ci/.github/actions/seal@b93cdf3100cee914fa6a21aa46da3dc8c534114f
+        with:
+          name: hook-trial-${{ strategy.job-index }}
+          status: ${{ job.status }}
+          results: 'true'
 
   # The Decision view speed meter (e2e/decision-speed.mjs in the source). Not in the `ci` job's needs: it reports numbers and
   # holds no target yet.
@@ -2329,7 +2396,7 @@ jobs:
   ci:
     name: CI result
     if: ${{ always() && inputs.repeat-script == '' }}
-    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, client-test, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, frame-proof, pages, e2e, browsers, browsers-real, static, e2e-static, installer]
+    needs: [changes, tenon, security-surface, supply-chain, sbom, commit-ids, client, client-test, native, android, browser-host, rust-lint, rust-build, rust-test, edition-proofs, frame-proof, pages, e2e, hook-trial, browsers, browsers-real, static, e2e-static, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -2352,15 +2419,15 @@ jobs:
               result = job["result"]
               if result == "success":
                   continue
-              smoke_skips = ("e2e", "browsers-real", "static", "e2e-static", "installer")
+              smoke_skips = ("e2e", "hook-trial", "browsers-real", "static", "e2e-static", "installer")
               server, client, installer = out.get("server") != "false", out.get("client") != "false", out.get("installer") != "false"
               scoped = (
                   (name in ("rust-lint", "rust-test", "edition-proofs", "frame-proof") and not server)
-                  or (name in ("rust-build", "e2e", "browsers-real") and not server and not client)
+                  or (name in ("rust-build", "e2e", "hook-trial", "browsers-real") and not server and not client)
                   or (name in ("tmux", "installer", "e2e-static") and not server and not installer)
               )
               # a pull request push runs the quick set: no browser, binary or installer job, and no server build for a client change
-              left_out = quick and (name in ("pages", "e2e", "browsers", "browsers-real", "static", "e2e-static", "installer") or (name == "rust-build" and not server))
+              left_out = quick and (name in ("pages", "e2e", "hook-trial", "browsers", "browsers-real", "static", "e2e-static", "installer") or (name == "rust-build" and not server))
               allowed = result == "skipped" and (left_out or (out.get("code") == "false" and not (name in ("client", "client-test") and out.get("media") != "false")) or (name == "browsers" and out.get("scripted") == "false") or (out.get("smoke") == "true" and name in smoke_skips) or (out.get("code") == "true" and scoped))
               if not allowed:
                   bad.append(name + ": " + result)
